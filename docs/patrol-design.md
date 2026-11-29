@@ -381,16 +381,16 @@ flowchart TD
 
 ### 5.3 待确认与风险
 
-**待确认**（第 1 步实测）：
+**待确认**（第 1 步实测，lark-cli 1.0.100，2026-11-29，应用 bot 身份）：
 
-| # | 问题 | 为什么重要 | 兜底办法 |
+| # | 问题 | 结论 | 对实现的影响 |
 | --- | --- | --- | --- |
-| 1 | botmux 怎么给会话绑定 bot：注入环境变量还是设 profile | 决定 botmux 里的身份核对怎么写 | 每轮用 `whoami` 核对 |
-| 2 | `lark-cli api` 和 `whoami` 的输出格式能不能直接套用现有解析 | 影响调用 lark-cli 的那层代码 | 必要时加一层适配 |
-| 3 | bot 是否只能读到入群之后的消息，能往前读多久 | 影响能否读到建群初期的目标 | 读不到时勾选需人工关注，请 owner 补目标 |
-| 4 | 各权限 scope 的确切含义（官方文档本环境打不开） | 影响权限申请 | 对照开发者后台确认 |
-| 5 | 日期、复选框两种列的类型名和写入格式 | 不确认就建不了表 | 实测 |
-| 6 | `BOTMUX_OWNER_OPEN_ID` 是不是助理应用下的 open_id | 决定 @ owner 和单聊能否成功 | 不是的话在配置里另存一个 |
+| 1 | botmux 怎么给会话绑定 bot：注入环境变量还是设 profile | **未测**：本环境没有 botmux | 每轮用 `whoami` 核对；到 botmux 里再确认 |
+| 2 | `lark-cli api` 和 `whoami` 的输出格式能不能直接套用现有解析 | **已实测**：`api GET`、`base +*`、`im +*`、`im chats get` 都是 `{ok, identity, data}`，与 `lib/lark.js` 兼容；`api` 失败时 `ok:false` 加 `error.code`（飞书错误码）。**`whoami` 没有包装**，直接输出 `{profile, appId, identity, tokenStatus, ...}`，现有 runner 会把它当失败 | 身份核对单独解析 `whoami`：读顶层 `appId`，不走 `parsed.ok` |
+| 3 | bot 是否只能读到入群之后的消息，能往前读多久 | **部分实测**：测试群的历史从建群第一条系统消息起都能读到（bot 是建群者，无法区分"入群前"）；30 天前的消息照样能读 | 入群前消息是否可读仍需在"后拉 bot 进群"的群里验证；兜底不变 |
+| 4 | 各权限 scope 的确切含义 | **部分实测**：bot 身份读群历史成功（应用已开 `im:message.group_msg`、`im:message:readonly`、`im:chat:read`、`im:chat.members:read`）；bot 发消息在任务看板里已用过 | 引导里按这几个 scope 检查；`auth scopes` 只列用户 scope，bot scope 以实际调用结果为准 |
+| 5 | 日期、复选框两种列的类型名和写入格式 | **已实测**：类型名 `datetime`、`checkbox`；日期可写毫秒时间戳或带时区 ISO，读回是带时区 ISO（如 `2026-10-25T18:51:02.307+08:00`），毫秒保留；复选框写读都是 `true`/`false` | 模板照附录 C；CLI 写毫秒数，读回用 `Date.parse` 转毫秒 |
+| 6 | `BOTMUX_OWNER_OPEN_ID` 是不是助理应用下的 open_id | **未测**：本环境没有 botmux | 不变：不是的话在配置里另存一个 |
 
 **风险**：
 
@@ -464,7 +464,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
 }
 ```
 
-插件自带的表模板 `config/patrol.json`（格式同 `config/board.json`；`datetime`、`checkbox` 两个类型名待实测）：
+插件自带的表模板 `config/patrol.json`（格式同 `config/board.json`；`datetime`、`checkbox` 已实测可用）：
 
 ```json
 {
@@ -568,17 +568,19 @@ subagent 交回的结果：
 | --- | --- | --- |
 | 读写表格 | `base +record-list`、`+record-upsert`、`+field-list`、`+field-create`、`+base-create`、`+base-get` | 任务看板已实测 |
 | 授权 | `drive +member-add --perm full_access` | 已实测 |
-| 群信息 | `im chats get --chat-id` | 已实测；助理不在群里时怎么报错待实测 |
+| 群信息 | `im chats get --chat-id` | 已实测；chat_id 不存在时 `ok:false`、`error.code=99992356`；助理不在群里时的错误码待实测 |
 | 群成员 | `im +chat-members-list --chat-id --page-all` | 已实测 |
 | 发群消息 | `im +messages-send --chat-id --text` | 已实测 |
-| 单聊 owner | `im +messages-send --as bot --user-id <open_id> --text`（或 `--markdown`） | 预演确认 |
-| 读历史消息 | `lark-cli api GET /open-apis/im/v1/messages --as bot --params '{"container_id_type":"chat","container_id":"oc_x","start_time":"<秒>","end_time":"<秒>","sort_type":"ByCreateTimeAsc","page_size":50,"page_token":"T"}'` | 预演确认 |
+| 单聊 owner | `im +messages-send --as bot --user-id <open_id> --text`（或 `--markdown`） | 预演确认：`POST /open-apis/im/v1/messages?receive_id_type=open_id` |
+| 读历史消息 | `lark-cli api GET /open-apis/im/v1/messages --as bot --params '{"container_id_type":"chat","container_id":"oc_x","start_time":"<秒>","end_time":"<秒>","sort_type":"ByCreateTimeAsc","page_size":50,"page_token":"T"}'` | 已实测：返回 `data.{items, has_more, page_token}` |
 | 话题回复 | `im +threads-messages-list --as bot --thread omt_x --order asc --page-size 50`（不能按时间筛） | 帮助确认 |
-| 核对身份 | `lark-cli whoami --as bot [--profile <app_id>]`，读 `appId` | 已实测（不校验凭证真假） |
-| 日期、复选框写入 | 候选：日期写毫秒时间戳，复选框写 `true`/`false` | 待实测 |
+| 核对身份 | `lark-cli whoami --as bot [--profile <app_id>]`，读顶层 `appId`（输出没有 `ok`/`data` 包装） | 已实测（不校验凭证真假） |
+| 日期、复选框写入 | 日期写毫秒时间戳（也接受带时区 ISO），读回带时区 ISO；复选框写读 `true`/`false`；`group_chat` 筛选 `intersects` 可用 | 已实测 |
 
 - **为什么不用 `im +chat-messages-list` 读消息**：它把消息时间截到分钟、内容转成了易读文本，不能拿来记"读到哪了"。原始接口返回毫秒时间和原始内容，由 CLI 自己压缩。
-- **怎么区分发送人**：`sender_type` 为 `app` 或 `bot` 是 bot，`user` 是人，`system` 是系统消息。
+- **消息字段（已实测）**：`create_time`、`update_time` 是毫秒时间戳字符串；`sender` 为 `{id, id_type, sender_type, tenant_key, is_agent}`；正文在 `body.content`，是 JSON 字符串（`text` 为 `{"text":"..."}`，`post` 为富文本数组，`interactive` 为卡片 JSON），@ 在正文里是占位符 `@_user_1`，真实对象在 `mentions[{key,id,name}]`，压缩时按 `key` 换回名字。
+- **怎么区分发送人（已实测）**：`sender_type` 为 `app`（`id` 是 app_id，即 `cli_...`）是 bot，`user`（`id` 是 open_id）是人；系统消息 `msg_type` 为 `system`、`sender_type` 为空字符串。按 `msg_type=system` 判系统消息，`bot` 作兼容保留。
+- **撤回的消息**：`body.content` 是纯文本 `This message was recalled`，不是 JSON，解析前要容错。
 - 调用时加 `--no-reactions`，省掉表情回复的额外请求和权限。
 
 ### F. 代码结构
