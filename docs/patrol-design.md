@@ -2,79 +2,101 @@
 
 ## 结论
 
-在 `botmux-extend` 插件里新增 `patrol` 技能和 `muxboard patrol` 子命令。巡检 bot 被 botmux 定时唤醒后执行一轮巡检，做三件事：
+在 `botmux-extend` 插件里新增 `patrol` 技能和 `muxboard patrol` 子命令，定位是 owner 的个人助理：统一跟踪、推进 owner 登记在巡检表里的所有工作群。巡检 bot 被 botmux 定时唤醒后执行一轮巡检，做四件事：
 
-1. 找出巡检 bot 所在、最近 7 天有新消息的群，为没有登记的群自动建行。
-2. 读取各群的新消息：目标还没明确的，提炼工作目标（只写一次）；其余的，增量更新工作进展。
+1. 从巡检表里选出巡检开关为"开启"、最近 7 天有新消息的群。不在表里的群一律不管。
+2. 读取各群的新消息：目标还没明确的，提炼工作目标（只写一次，长期找不到时问 owner）；其余的，增量更新工作进展。
 3. 对不涉及技术方案决策、高危操作的事项，@ 群里负责的 bot 推动它往下做。需要人来决定的事项，在群里 @ owner，同一事项只提醒一次。
+4. 本轮结束后，在巡检 bot 和 owner 的单聊里发汇总。免打扰时段只更新表格，不 @ 任何人。
 
 分工与 `task-board` 一致：
 
-- **CLI 负责确定性的部分**：配置、建表、列群、拉消息、读写表格、并发锁。防骚扰规则也在 CLI 里强制执行。
+- **CLI 负责确定性的部分**：配置、建表、登记、拉消息并压缩、读写表格、并发锁。防骚扰和免打扰规则也在 CLI 里强制执行。
 - **技能负责判断**：提炼目标、总结进展、决定推不推进、写推进消息。
+- **上下文隔离**：主 agent 只调度，每个群交给一个 subagent 处理；subagent 自己读消息、写表，只回一行结果。
 - bot 只通过 `muxboard patrol` 读写巡检表，不直接用 lark-cli 写表。
 
 巡检表是独立的多维表格，配置在 `~/.config/muxboard/patrol.json`，和任务看板互不影响。
 
-**尚未实测**：读取群消息、列出 bot 所在群这两类 lark-cli 命令，本仓库还没用过，本机也没有 lark-cli。第 6.4 节给出的是候选写法，实现前要先实测（见第 9 节）。
+**尚未实测**：读取群消息、按 open_id 给 owner 发单聊消息的 lark-cli 命令，以及 botmux 会话里 Agent 工具是否可用。第 6.4 节给出的是候选写法，实现前要先实测（见第 9 节）。
 
 ## 1. 范围
 
 ### 目标
 
 - 定时巡检，触发方式和执行逻辑解耦。botmux 定时、手动发消息、`claude -p` 都能触发同一轮巡检。
-- 每个工作群一行，记录工作目标、工作进展、状态、待决策事项、最近一次推进。
-- 群建好但任务还没分配时，不写目标，等人给出明确目标后再写。
+- 每个登记的工作群一行，记录工作目标、工作进展、状态、待决策事项、是否需人工关注、最近一次推进。
+- 群建好但任务还没分配时，不写目标，等人给出明确目标后再写；登记 3 天仍没有目标时问 owner 一次。
 - 在规则允许的范围内主动推进，需要人决策的事项提醒到人。
-- 首次使用时有引导：新建或绑定表格，检查权限，输出表格链接和开启定时的方法。
+- owner 能在单聊里收到每轮汇总，也能随时查询各群状态。
+- 首次使用时有引导：新建或绑定表格，检查权限，输出表格链接、登记群的方法和触发消息约定。
 
 ### 非目标
 
+- 不管巡检表以外的群，不自动登记群。
 - 不替 bot 干活。巡检只发推进消息，具体工作由被 @ 的 bot 在自己的会话里完成。
 - 不做技术方案决策，不批准、也不执行高危操作。
-- 不读写 muxboard 任务看板，不改变 `task-board` 的任何行为。
-- 第一版只支持普通群。话题模式群（`group_message_type=thread`）和单聊跳过（见第 9 节）。
+- 不读写 muxboard 任务看板，不替 `task-board` 派活（只从群描述里读出关联的任务 ID，见第 4.8 节）。
+- 第一版只支持普通群。话题模式群（`group_message_type=thread`）和单聊跳过。
+- 第一版不做推进日志子表，只保留"最近推进"。
 - 不保证多台主机同时巡检时的互斥。巡检只在一台主机上运行。
 
 ## 2. 表结构
 
 巡检表的配置记在 `~/.config/muxboard/patrol.json`，环境变量 `MUXBOARD_PATROL_CONFIG` 可以指定其他路径。配置内容是 base token、table ID、字段 ID 映射、表格链接和巡检参数（见第 5 节）。
 
-和任务看板一样，CLI 内部用字段 ID 读写，不用字段名。一个工作群对应一行，按"工作群"字段定位。
+和任务看板一样，CLI 内部用字段 ID 读写，不用字段名。一个工作群对应一行，按"工作群"字段定位。行由 owner 登记（手工加行，或执行 `muxboard patrol add`），巡检不会自动建行。
 
 | 字段名 | 逻辑名 | 类型 | 写入方 | 说明 |
 | --- | --- | --- | --- | --- |
-| 任务标题 | `title` | 文本（主字段） | CLI / 技能 | 建行时填群名；目标明确后由技能改成提炼出的标题 |
-| 工作群 | `work_chat` | 群组（单选） | CLI | 建行时写入，之后不改 |
-| 工作目标 | `goal` | 文本 | 技能 | 只写一次。已明确后 CLI 拒绝覆盖，人可以在表格里手工修改 |
+| 任务标题 | `title` | 文本（主字段） | owner / CLI / 技能 | 登记时可空，CLI 补成群名；目标明确后由技能改成提炼出的标题 |
+| 工作群 | `work_chat` | 群组（单选） | owner / CLI | 登记时写入，之后不改 |
+| 巡检开关 | `switch` | 单选：开启 / 暂停 | owner | 为空按开启处理；暂停的群不巡检 |
+| 工作目标 | `goal` | 文本 | 技能 / owner | 只写一次。owner 手工改过的不再覆盖，判定方式见下文 |
 | 目标状态 | `goal_status` | 单选：待明确 / 已明确 | CLI | 写入目标时由 CLI 改为已明确 |
+| 目标来源 | `goal_source` | 单选：群聊提炼 / owner 回答 / 手工填写 | CLI | 便于 owner 判断目标是否可信 |
 | 工作进展 | `progress` | 文本 | 技能 | 每轮覆盖为最新总结，格式见第 4.3 节 |
-| 状态 | `status` | 单选：进行中 / 阻塞 / 待决策 / 需人工关注 / 已完成 / 闲置 | 技能 / CLI | 闲置和需人工关注由 CLI 按规则写入，其他由技能判断 |
-| 待决策事项 | `pending` | 文本 | 技能 | 当前需要人决定的事项，每轮覆盖；没有时清空 |
+| 状态 | `status` | 单选：进行中 / 阻塞 / 待决策 / 已完成 / 闲置 | 技能 / CLI / owner | 闲置由 CLI 按规则写入，其他由技能判断，owner 可改 |
+| 需人工关注 | `attention` | 复选框 | CLI / owner | CLI 勾选，原因写进"待决策事项"；只有 owner 能取消 |
+| 待决策事项 | `pending` | 文本 | 技能 / CLI | 当前需要人决定的事项，每轮覆盖；需人工关注的原因行由 CLI 保留 |
+| 关联任务 | `board_task` | 文本 | CLI | 群描述里有 `muxboard task=rec...` 时写入任务 ID |
 | 最近推进 | `last_push` | 文本 | CLI | `[MM-DD HH:mm] @对象：摘要`，便于人审计 |
 | 最后消息时间 | `last_msg_at` | 日期 | CLI | 群里最后一条消息的时间，用于 7 天筛选 |
 | 上次巡检时间 | `patrolled_at` | 日期 | CLI | 本行最近一次被巡检处理的时间 |
 | 巡检状态 | `state` | 文本（JSON） | CLI | 技术字段，人不用看，结构见下文 |
 
-"巡检状态"字段合并了设计总述里的"消息游标"，并存放防骚扰规则需要的计数：
+"巡检状态"字段存放游标、防骚扰计数和人工修改的判定依据：
 
 ```json
 {
+  "registered_at": "1764300000000",
   "cursor": { "msg_id": "om_xxx", "create_time": "1764400000000" },
   "goal_cursor": { "msg_id": "om_yyy", "create_time": "1764300000000" },
+  "goal_written": "这周把支付回调重构完",
+  "idled_after": "1763800000000",
   "push": { "date": "2026-11-29", "count": 1, "at": "1764401000000", "target_app_id": "cli_xxx", "msg_id": "om_zzz" },
   "escalated": [{ "key": "选型-数据库", "at": "1764402000000" }]
 }
 ```
 
+- `registered_at`：CLI 第一次见到这一行的时间，用于"登记 3 天仍无目标"的判断。
 - `cursor`：进展总结已经读到的最后一条消息。
 - `goal_cursor`：目标提炼已经读到的位置，只在目标待明确时使用。
+- `goal_written`：CLI 最近一次写入"工作目标"的值。
+- `idled_after`：CLI 把这一行标为闲置时的最后消息时间，用于判断 owner 是否改回过。
 - `push`：当天推进次数和最近一次推进；跨天时 `count` 归零。
 - `escalated`：已经 @ owner 提醒过的事项标识，保留 30 天。
 
+**owner 手工修改目标的判定**：`begin` 读表时比较"工作目标"和 `state.goal_written`。
+
+- 工作目标不为空且和 `goal_written` 不同，说明 owner 手工改过：CLI 把目标状态改为已明确、目标来源改为手工填写，并把 `goal_written` 更新为当前值。之后技能写目标一律返回 `goal_already_set`。
+- owner 在登记时直接填了目标，也走同一条规则。
+
+**需人工关注**：CLI 勾选时，在"待决策事项"开头加一行 `【需人工关注】<原因>`。技能用 `update --pending` 覆盖时，CLI 保留这些原因行，直到 owner 取消勾选。勾选期间只更新进展，不推进（`push` 返回 `needs_attention`），提醒 owner 照常。
+
 ### 模板 `config/patrol.json`
 
-格式和 `config/board.json` 一致，不含 ID。日期字段的类型名 `datetime` 待实测（任务看板只用过 `updated_at`）。
+格式和 `config/board.json` 一致，不含 ID。日期字段的类型名 `datetime`、复选框的类型名 `checkbox` 待实测（任务看板只用过 `updated_at`）。
 
 ```json
 {
@@ -83,6 +105,15 @@
   "fields": {
     "title": { "name": "任务标题", "type": "text" },
     "work_chat": { "name": "工作群", "type": "group_chat", "multiple": false },
+    "switch": {
+      "name": "巡检开关",
+      "type": "select",
+      "multiple": false,
+      "options": [
+        { "name": "开启", "hue": "Green" },
+        { "name": "暂停", "hue": "Gray" }
+      ]
+    },
     "goal": { "name": "工作目标", "type": "text" },
     "goal_status": {
       "name": "目标状态",
@@ -91,6 +122,16 @@
       "options": [
         { "name": "待明确", "hue": "Yellow" },
         { "name": "已明确", "hue": "Green" }
+      ]
+    },
+    "goal_source": {
+      "name": "目标来源",
+      "type": "select",
+      "multiple": false,
+      "options": [
+        { "name": "群聊提炼", "hue": "Blue" },
+        { "name": "owner 回答", "hue": "Turquoise" },
+        { "name": "手工填写", "hue": "Gray" }
       ]
     },
     "progress": { "name": "工作进展", "type": "text" },
@@ -102,12 +143,13 @@
         { "name": "进行中", "hue": "Yellow" },
         { "name": "阻塞", "hue": "Red" },
         { "name": "待决策", "hue": "Orange" },
-        { "name": "需人工关注", "hue": "Red" },
         { "name": "已完成", "hue": "Blue" },
         { "name": "闲置", "hue": "Gray" }
       ]
     },
+    "attention": { "name": "需人工关注", "type": "checkbox" },
     "pending": { "name": "待决策事项", "type": "text" },
+    "board_task": { "name": "关联任务", "type": "text" },
     "last_push": { "name": "最近推进", "type": "text" },
     "last_msg_at": { "name": "最后消息时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
     "patrolled_at": { "name": "上次巡检时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
@@ -122,69 +164,95 @@
 
 ### 3.1 触发
 
-botmux 定时向巡检 bot 的某个会话发一条触发消息（例如"执行工作群巡检"）。会话被唤醒后，按 `patrol` 技能执行一轮巡检。
+botmux 定时由用户自行配置。约定如下：
 
+- **触发消息**：向巡检 bot 的任一 botmux 会话发送"执行工作群巡检"。会话被唤醒后，按 `patrol` 技能执行一轮巡检。建议发到巡检 bot 和 owner 的单聊，频率每 1～2 小时一次。
 - 触发消息只起唤醒作用，不带参数，所以手动发同样的消息也能触发。
-- 触发会话所在的群或单聊，称为**巡检会话**。巡检结束后，汇总发回这里（用 `botmux send`）。巡检会话本身不参与巡检。
-- botmux 定时的具体配置方式待用户确认（第 9 节）。技能和 CLI 都不依赖它的实现细节。
+- 汇总固定发到巡检 bot 和 owner 的单聊（第 4.9 节），和触发消息来自哪个会话无关。
 
 ### 3.2 分工
 
-| 环节 | CLI（`muxboard patrol`） | 技能（`patrol` SKILL.md） |
-| --- | --- | --- |
-| 首次引导 | 权限检查、建表或绑表、授权、写配置 | 把结果和开启定时的说明回复给用户 |
-| 选群 | 列群、7 天筛选、自动建行、标记闲置、排序截断 | — |
-| 读消息 | 分页拉取、按游标增量、抽取纯文本 | 决定读多少页 |
-| 目标 | 只写一次、改目标状态、推进目标游标 | 判断目标是否明确，提炼标题和目标 |
-| 进展 | 写入、推进游标、写巡检时间 | 基于旧进展和新消息写新总结，判断状态 |
-| 推进 | 校验防骚扰规则、解析 @ 对象、发消息、记录推进 | 判断能不能推、推谁、说什么 |
-| 提醒 owner | 按事项标识去重、@ owner、发消息 | 判断哪些事项需要人决策，给事项起标识 |
-| 并发 | 轮次锁 | 拿不到锁就结束本轮 |
+| 环节 | CLI（`muxboard patrol`） | 主 agent（`patrol` SKILL.md） | 群 subagent |
+| --- | --- | --- | --- |
+| 首次引导 | 权限检查、建表或绑表、授权、写配置 | 把结果和使用说明回复给用户 | — |
+| 登记 | `add` 写入一行 | 按 owner 的要求执行 `add` | — |
+| 选群 | 读表、开关和成员检查、7 天筛选、标记闲置、关联任务、排序截断 | 拿到群列表 | — |
+| 分派 | （备选）`dispatch` 为每群起 `claude -p` | 每群启动一个 subagent，控制并发 | — |
+| 读消息 | 分批拉取、压缩、按游标增量 | — | 决定读几批 |
+| 目标 | 只写一次、改目标状态和来源、推进目标游标 | — | 判断目标是否明确，提炼标题和目标 |
+| 进展 | 写入、推进游标、写巡检时间 | — | 滚动总结，判断状态 |
+| 推进 | 校验防骚扰和免打扰规则、解析 @ 对象、发消息、记录推进 | — | 判断能不能推、推谁、说什么 |
+| 提醒 owner | 按事项标识去重、免打扰延后、@ owner | — | 判断哪些事项需要人决策，给事项起标识 |
+| 汇总 | 统计、给 owner 发单聊、免打扰延后 | 写汇总正文 | 返回一行结果 |
+| 并发 | 轮次锁 | 拿不到锁就结束本轮 | — |
 
 ### 3.3 命令总览
 
 | 命令 | 作用 |
 | --- | --- |
 | `muxboard patrol init [--bind <表格链接或 base token> --table <table_id>]` | 首次引导：检查权限，新建或绑定巡检表，写配置 |
+| `muxboard patrol add <chat_id> [--title <标题>]` | 登记一个群；已登记时返回现有行 |
+| `muxboard patrol show [--status <状态>] [--attention]` | 列出表内各群的精简状态，供 owner 在单聊里查询 |
 | `muxboard patrol begin` | 拿轮次锁，选出本轮要处理的群 |
-| `muxboard patrol messages <chat_id> --run <run_id> [--for goal\|progress] [--limit N] [--page-token T]` | 从游标之后读消息 |
+| `muxboard patrol messages <chat_id> --run <run_id> [--for goal\|progress] [--page-token T]` | 从游标之后读一批压缩后的消息 |
 | `muxboard patrol update <chat_id> --run <run_id> [...]` | 写目标、进展、状态、待决策事项，推进游标 |
 | `muxboard patrol push <chat_id> --run <run_id> --bot <app_id> --text <内容>` | 校验规则后 @ 目标 bot 发推进消息 |
 | `muxboard patrol escalate <chat_id> --run <run_id> --key <事项标识> --text <内容>` | 在群里 @ owner 提醒决策，同一标识只发一次 |
-| `muxboard patrol end --run <run_id>` | 释放锁，返回本轮统计 |
+| `muxboard patrol dispatch --run <run_id> [--concurrency N]` | 备选：Agent 工具不可用时，为每群起一个 `claude -p` 进程 |
+| `muxboard patrol end --run <run_id>` | 释放锁，返回本轮及延后未发的统计 |
+| `muxboard patrol report --run <run_id> --text <内容>` | 给 owner 发单聊汇总；免打扰时段返回 `dnd_deferred` |
 
 输出约定和任务看板一致：成功时输出 `{"ok": true, "data": {...}}`，退出码 0；失败时输出 `{"ok": false, "error": {"code", "message"}}`，退出码 1。
+
+### 3.4 错误码
+
+| 错误码 | 含义 | 技能的处理 |
+| --- | --- | --- |
+| `patrol_not_initialized` | 配置不存在 | 提示用户先初始化 |
+| `patrol_config_incomplete` | 表缺字段或字段类型冲突 | 把 `message` 原样转给用户 |
+| `permission_missing` | 缺少 lark-cli 权限 | 把缺少的权限转给用户 |
+| `not_in_botmux` | 缺少 botmux 环境变量 | 提示在 botmux 会话里执行 |
+| `patrol_running` | 上一轮还没结束 | 直接结束本轮 |
+| `run_mismatch` | `--run` 和锁不一致 | 停止处理该群 |
+| `not_registered` | 群不在巡检表里 | 跳过 |
+| `invalid_args` | 参数不对，含 `--cursor` 不是本轮读过的消息 | 修正后重试一次 |
+| `goal_already_set` | 目标已明确 | 不再写目标 |
+| `push_no_new_activity` / `push_too_soon` / `push_limit_reached` | 推进被规则拒绝 | 记入结果，不重试 |
+| `push_awaiting_reply` | 上次推进的对象还没回应 | 转去提醒 owner（第 4.4 节） |
+| `needs_attention` | 已勾选需人工关注 | 记入结果，不重试 |
+| `invalid_target` / `bot_unresolved` | 对象是自己或不在群里 | 记入结果 |
+| `already_escalated` | 同一事项已提醒过 | 不算失败 |
+| `dnd_deferred` | 免打扰时段，消息没发 | 不算失败，延后到下一轮 |
 
 ## 4. 一轮巡检流程
 
 ```
-begin ──► 对每个群：
-            messages(goal)   ──► [目标待明确] 判断目标 ──► update --goal
-            messages(progress)──► 写总结 / 判断状态 ──► update --progress
-            判断推进 ──► push / escalate / 不动作
-        ──► end ──► botmux send 汇总到巡检会话
+主 agent：begin ──► 对每个群启动 subagent（并发 3）──► 收集一行结果 ──► end ──► report
+subagent：messages(goal)    ──► [目标待明确] 判断目标 ──► update --goal / escalate goal-missing
+          messages(progress)──► 滚动总结 ──► update --progress --cursor（每批一次）
+          判断推进 ──► push / escalate / 不动作 ──► 返回一行结果
 ```
 
 ### 4.1 `begin`：选群
 
 1. **拿锁**：拿锁失败返回 `patrol_running`，技能直接结束本轮（见第 4.6 节）。
-2. **列群**：列出巡检 bot 所在的全部群。
-   - 跳过单聊和话题模式群，记入 `skipped`。
-   - 跳过巡检会话本身，以及配置 `exclude_chats` 里的群。
-3. **取最后消息时间**：对每个群查最后一条消息的时间。消息列表按时间倒序取 1 条，读取范围从 `now - scan_days` 开始。7 天内没有消息的群不处理。
-4. **读表**：一次读出巡检表全部记录（分页读完），在内存里按"工作群"匹配。
+2. **读表**：一次读出巡检表全部记录（分页读完），只处理表里的群。
    - 不用过滤条件查询，因为群组字段的过滤写法没有实测过；表的规模在几百行以内，全量读取可以接受。
-5. **建行**：7 天内有消息但表里没有的群，新建一行：
-   - 任务标题 = 群名
-   - 工作群 = 该群
-   - 目标状态 = 待明确
-   - 状态 = 进行中
-   - 巡检状态 = `{}`
-6. **标记闲置**：表里已有、但 7 天内没有消息、状态又不是"已完成"的行，改为"闲置"。
-7. **筛选待处理的群**：
+   - "工作群"为空的行跳过；巡检开关为"暂停"的行跳过。
+   - 首次见到的行：补 `registered_at`；任务标题为空时补成群名；目标状态为空时设为待明确，状态为空时设为进行中。
+   - 按第 2 节的规则检查 owner 是否手工改过目标。
+3. **检查群**：对每个群执行 `im chats get`。
+   - 巡检 bot 不在群里（调用失败）：勾选需人工关注，原因"巡检 bot 不在群里"，跳过。
+   - 单聊和话题模式群：跳过，记入 `skipped`。
+   - 群描述里有 `muxboard task=rec...`：关联任务为空时写入任务 ID。
+4. **取最后消息时间**：对每个群查最后一条消息的时间。消息列表按时间倒序取 1 条，读取范围从 `now - scan_days` 开始。
+5. **标记闲置**：7 天内没有消息、状态不是"闲置"的行，改为"闲置"，并记 `idled_after = last_msg_at`。
+   - 状态不是闲置、但 `last_msg_at` 仍等于 `idled_after`，说明 owner 改回过：不再重复标闲置，等群里出现新消息后重新计算。
+6. **筛选待处理的群**：
    - 最后消息时间晚于 `state.cursor` 的群，进入待处理列表。
-   - 没有新消息的群不处理，进展和推进都不动。
-8. **排序截断**：按最后消息时间倒序，最多取 `max_chats_per_round` 个（默认 20）。其余的留到下一轮。
+   - 目标待明确、登记已满 `goal_ask_days`（默认 3 天）且没问过 owner 的群，即使没有新消息也进入待处理列表，用来提醒 owner。
+   - 其他群不处理，进展和推进都不动。
+7. **排序截断**：按最后消息时间倒序，最多取 `max_chats_per_round` 个（默认 20）。其余的留到下一轮。
 
 输出：
 
@@ -193,6 +261,7 @@ begin ──► 对每个群：
   "ok": true,
   "data": {
     "run_id": "pr_20261129T0930_ab12",
+    "dnd": false,
     "chats": [
       {
         "chat_id": "oc_xxx",
@@ -202,45 +271,53 @@ begin ──► 对每个群：
         "goal": "",
         "progress": "",
         "status": "进行中",
+        "attention": false,
         "pending": "",
+        "board_task": "",
         "last_msg_at": "2026-11-29T09:12:00+08:00",
         "push": { "today_count": 0, "awaiting_reply": null },
-        "new_record": true
+        "ask_goal": false
       }
     ],
     "deferred": 3,
     "skipped": [{ "chat_id": "oc_yyy", "reason": "thread_mode" }],
-    "idled": 2
+    "idled": 2,
+    "attention_marked": 1
   }
 }
 ```
 
-`push.awaiting_reply` 不为空时，表示上次推进的对象在推进之后还没有在群里发过言。它的值是 `{"app_id", "name", "at"}`。
+- `push.awaiting_reply` 不为空时，表示上次推进的对象在推进之后还没有在群里发过言。它的值是 `{"app_id", "name", "at"}`。
+- `ask_goal` 为真时，表示该群已满足"登记 3 天仍无目标"的条件。
+- `dnd` 为真时，表示本轮处在免打扰时段（第 4.7 节）。
 
 ### 4.2 目标提炼
 
 只在目标状态为"待明确"时进行。
 
 1. **读取**：用 `messages --for goal` 从 `goal_cursor` 之后开始读。
-   - `goal_cursor` 为空时从群的第一条消息读起，第一页读 `goal_first_batch` 条（默认 10），也就是你方案里的"最开始 10 条"。
+   - `goal_cursor` 为空时从群的第一条消息读起，第一批读 `goal_first_batch` 条（默认 10），也就是最初方案里的"最开始 10 条"。
 2. **判断**：技能判断目标是否明确。明确要同时满足以下三条：
    - 由人（不是 bot）提出，或者由人确认了 bot 的复述。
    - 能说清要交付什么，或者要达到什么结果。
    - 不是"先建个群""回头再说"一类的占位话。
 3. **结果**：
-   - **目标明确**：执行 `update --goal <目标> --title <标题>`。CLI 写入目标和标题，把目标状态改为已明确。
-   - **还不明确，且 `has_more` 为真**：继续读下一页，直到找到目标或者读到当前的最后一条消息。每轮读的总量不超过 `max_messages_per_round`（默认 200）。
-   - **读完仍不明确**：执行 `update --goal-cursor-only`，只推进 `goal_cursor`，下一轮从这里接着读。不写目标，不推进，也不提醒 owner。
-4. **写一次**：目标状态已经是已明确时，`update --goal` 返回 `goal_already_set`。之后目标有变化，只在进展里体现，由人决定要不要手工修改目标。
+   - **目标明确**：执行 `update --goal <目标> --title <标题> --goal-source <群聊提炼|owner 回答>`。目标出自 owner 对提醒的回答时，来源记为 owner 回答。CLI 写入目标和标题，把目标状态改为已明确，并更新 `goal_written`。
+   - **还不明确，且 `has_more` 为真**：继续读下一批，直到找到目标或者读到当前的最后一条消息。每轮最多读 `max_batches_per_chat` 批（默认 5）。
+   - **读完仍不明确**：执行 `update --goal-cursor-only`，只推进 `goal_cursor`，下一轮从这里接着读。不写目标，不推进。
+4. **问 owner**：读完仍不明确且 `ask_goal` 为真时，执行 `escalate --key goal-missing`，在群里 @ owner 问一次这个群的工作目标。同一个群只问一次。owner 在群里的回答会被下一轮的目标提炼读到。
+5. **写一次**：目标状态已经是已明确时，`update --goal` 返回 `goal_already_set`。之后目标有变化，只在进展里体现，由人决定要不要手工修改目标。
 
 不只读前 10 条的原因：群建好后，任务往往要过几十条消息才分配下来。只看前 10 条会一直找不到目标。
 
 ### 4.3 进展增量总结
 
-1. 用 `messages --for progress` 从 `cursor` 之后开始读。
-   - `cursor` 为空（第一次处理这个群）时，从头读起，按页读到最新。
-   - 读满 `max_messages_per_round` 条仍有更多时，技能先用已读的部分写总结，剩下的下一轮继续读。
-2. 技能的输入是三部分：已有的工作目标、已有的工作进展、新消息。输出是新的工作进展，整体覆盖写入，不追加。
+1. 用 `messages --for progress` 从 `cursor` 之后开始读，每次返回一批压缩后的消息（第 6.3 节）。
+   - `cursor` 为空（第一次处理这个群）时，从头读起。
+2. **滚动总结**：subagent 每读一批，就把这批消息合并进当前的工作进展，然后立即执行一次 `update --progress <文本> --cursor <本批最后一条消息ID>`。
+   - 每批提交一次游标，中途中断时，下一轮从断点继续，已读的部分不用重读。
+   - subagent 的上下文里只保留"工作目标 + 当前进展 + 本批消息"，读下一批前丢掉上一批的原文。
+   - 每轮最多读 `max_batches_per_chat` 批，剩下的下一轮继续。
 3. 工作进展的格式如下，总长不超过 600 字：
 
    ```
@@ -251,17 +328,18 @@ begin ──► 对每个群：
    阻塞：<无 / 原因>
    ```
 
-4. 技能同时判断状态（进行中 / 阻塞 / 待决策 / 已完成）和待决策事项。
+4. 读完最后一批后，技能判断状态（进行中 / 阻塞 / 待决策 / 已完成）和待决策事项，和最后一次 `update` 一起写入。
    - 已完成需要群里有人确认目标已经达成，不能只凭 bot 的说法。
-5. 执行 `update --progress <文本> --status <状态> --pending <文本> --cursor <最后一条消息ID>`。CLI 写入这几项，同时更新巡检时间。
+   - 闲置的群出现新消息时，由技能按内容重新判断状态。
+5. CLI 写入这几项，同时更新巡检时间。
    - `--cursor` 必须是本轮 `messages` 返回过的消息 ID，否则返回 `invalid_args`。这样可以防止技能跳过还没读的消息。
 
 ### 4.4 推进判定
 
 技能写完进展后，按下面的顺序判断：
 
-1. **状态为已完成**：不推进。
-2. **上次推进的对象一直没回应**：不再推进，改为提醒 owner，状态由 CLI 改成需人工关注。
+1. **状态为已完成或闲置**：不推进。
+2. **上次推进的对象一直没回应**：不再推进，改为提醒 owner，CLI 勾选需人工关注，原因"推进后无回应"。
    - "没回应"指 `awaiting_reply` 不为空，并且距推进已经超过 `quiet_minutes`。
    - 提醒的事项标识是 `no-reply:<app_id>:<推进消息ID>`。
 3. **命中不推进清单的任一项**：不推进。需要人决策的，执行 `escalate`；其余的只写进展。不推进清单：
@@ -269,8 +347,9 @@ begin ──► 对每个群：
    - **高危操作**：删除数据或资源、生产环境变更或发布、权限和密钥变更、涉及费用的操作、对外发送内容、不可逆的迁移。
    - **需求不清**：目标或验收标准有歧义，或者有人提出的问题还没得到回答。
    - **等待人类输入**：最后的有效消息是在向人提问、请人确认或者等人提供材料。
-4. **下一步明确，且由群里某个 bot 负责**：执行 `push`。
-5. **其他情况**：不动作。
+4. **关联了任务看板的群**：只按第 4.8 节的限制推进。
+5. **下一步明确，且由群里某个 bot 负责**：执行 `push`。
+6. **其他情况**：不动作。
 
 CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，返回对应的错误码，技能不得绕过：
 
@@ -280,9 +359,11 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | 群里最后一条消息在 `quiet_minutes` 内（有人正在讨论），不插话 | 120 分钟 | `push_too_soon` |
 | 每个群每天推进不超过 `daily_push_limit` 次（按 UTC+8 自然日） | 2 次 | `push_limit_reached` |
 | 上次推进的对象还没回应，不重复催 | — | `push_awaiting_reply` |
+| 已勾选需人工关注 | — | `needs_attention` |
+| 免打扰时段 | 见第 4.7 节 | `dnd_deferred` |
 | 目标是巡检 bot 自己，或者不在群里 | — | `invalid_target` / `bot_unresolved` |
 
-只有 `push_awaiting_reply` 一项需要技能接着处理：转去走第 2 步，提醒 owner。其他错误码只记入本轮汇总。
+只有 `push_awaiting_reply` 一项需要技能接着处理：转去走第 2 步，提醒 owner。其他错误码只记入本群的结果。
 
 被推进的 bot 回复后，群里就有了新消息。下一轮巡检会照常处理，每日上限挡住了互相唤醒形成的循环。
 
@@ -317,8 +398,9 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 **提醒 owner**：
 
 - owner 用 `BOTMUX_OWNER_OPEN_ID`。它属于巡检 bot 的应用，由巡检 bot 发消息时可以直接 @。
-- 消息格式是 `<at user_id="ou_owner">名称</at> 【需要决策】<事项>`，下面附选项或者背景。
+- 消息格式是 `<at user_id="ou_owner">名称</at> 【需要决策】<事项>`，下面附选项或者背景。问目标时用 `【请明确目标】`。
 - 同一个 `--key` 在 30 天内只发一次，重复时返回 `already_escalated`，不算失败。
+- 免打扰时段返回 `dnd_deferred`，不记入已提醒，下一轮非免打扰时段重新提醒。
 - 事项标识由技能起，要短而稳定，例如 `选型-消息队列`。同一事项在后续轮次里要用同一个标识。
 
 ### 4.6 并发锁
@@ -328,19 +410,51 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
   - 文件已存在、且 `started_at` 在 `lock_ttl_minutes`（默认 60）之内时，返回 `patrol_running`。
   - 超过这个时长视为上一轮异常中断，覆盖旧锁，并在输出里标出 `stale_lock_taken: true`。
 - **写命令**：`messages`、`update`、`push`、`escalate` 都要带 `--run`。CLI 检查锁文件里的 `run_id` 和传入的一致，不一致时返回 `run_mismatch`。这能防止上一轮超时以后，迟到的写入覆盖新一轮的结果。
-- **`end`**：删除锁文件，返回本轮统计：`{processed, goals_set, pushed, escalated, deferred, errors}`。技能拿这份统计写汇总。
+- **subagent 并发写**：不同 subagent 只写各自群的那一行，互不冲突。每个写命令把结果以一行 JSON 追加到 `~/.config/muxboard/patrol-run.log`（小块追加写是原子的），`end` 从这里汇总统计，不在锁文件里计数。
+- **`end`**：删除锁文件，返回统计：`{processed, goals_set, pushed, escalated, deferred, errors}`，以及上次汇总发出以来延后未发的统计。技能拿这份统计写汇总。
 - **范围**：锁只在单机上有效。多台主机同时巡检的情况不在支持范围内（见第 1 节）。
 
-### 4.7 汇总
+### 4.7 免打扰
 
-本轮结束后，技能用 `botmux send` 把汇总发回巡检会话：
+- **配置**：`dnd.hours`（默认 `22:00-08:00`，UTC+8）和 `dnd.weekends`（默认 `true`）。
+- **免打扰时段内**：巡检照常读消息、更新表格；`push`、`escalate`、`report` 都不发消息，返回 `dnd_deferred`。
+- **延后的提醒**：没有记入已提醒，下一轮非免打扰时段由技能重新判断、重新提醒。
+- **延后的汇总**：`report` 不发送时，CLI 不更新 `last_report_at`。第一轮非免打扰巡检的 `end` 会把这段时间的统计合并返回，汇总一次发出。
 
-- 处理了几个群，写入了几个目标，推进了几次。
-- 提醒了 owner 的事项，逐条列出群名和事项。
-- 出错的群和错误码。
-- 表格链接。
+### 4.8 关联任务看板
 
-本轮什么都没做时，只发一句"本轮无更新"。
+群描述里有 `muxboard task=rec...` 的群，是 `task-board` 拆分出来的工作群，派活和调度由 `task-board` 负责。巡检在这类群里只做催办，不做派活：
+
+- 推进消息只能提醒"已经在做事的 bot"汇报进度或继续当前工作。
+- 不建议任何 bot 领取、分派、拆分任务，也不建议改任务状态。这类下一步写进进展，交给 `task-board`。
+- 最后一条消息是 `task-board` 的派发或汇报消息（包含 `rec` 开头的任务 ID），且在 `quiet_minutes` 内时，不推进。
+- 巡检不读写任务看板，关联任务只用于在表里对照，以及让技能套用上面这几条限制。
+
+### 4.9 subagent 分派与汇总
+
+**主 agent**：
+
+1. 执行 `begin`，拿到群列表。
+2. 对每个群启动一个 subagent（Agent 工具），最多同时运行 `concurrency` 个（默认 3）。传给 subagent 的只有：`run_id`、`begin` 里这个群的那一条记录、`dnd` 标志，以及 `skills/patrol/worker.md` 里的处理规则。
+3. 收集每个 subagent 返回的一行结果，例如 `{"chat_id": "oc_x", "result": "pushed", "note": "@Beta 继续联调"}`。`result` 取值为 `pushed`、`escalated`、`goal_set`、`updated`、`no_change`、`error`。
+4. 执行 `end` 和 `report`。
+
+主 agent 不读任何消息原文，上下文只随群数线性增长，每个群几十个 token。
+
+**subagent**：按第 4.2～4.5 节处理一个群，所有读写都通过 CLI，最后只返回一行结果。出错时也要返回 `error` 和错误码，不能让主 agent 等不到结果。
+
+**备选**：botmux 会话里 Agent 工具不可用时，主 agent 改为执行 `dispatch`。CLI 为每个群起一个 `claude -p` 进程（同样受 `concurrency` 限制），提示词同上，进程输出的最后一行即结果。隔离效果相同，但每个进程要重新加载插件，开销更大。
+
+**汇总**：技能用 `report` 发到巡检 bot 和 owner 的单聊，内容是：
+
+- 推进中：本轮推进了哪些群、推了谁。
+- 卡住：状态为阻塞或勾选了需人工关注的群，附原因。
+- 待 owner 决策：本轮提醒的事项，逐条列出群名和事项。
+- 出错的群和错误码，以及表格链接。
+
+本轮什么都没做时不发汇总，避免刷屏。
+
+**查询**：owner 在单聊里问"各群现在怎么样"一类的问题时，技能执行 `show`，按需带 `--status` 或 `--attention` 过滤，再整理成回答。
 
 ## 5. 配置与首次引导
 
@@ -357,11 +471,14 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
     "quiet_minutes": 120,
     "daily_push_limit": 2,
     "goal_first_batch": 10,
-    "read_page_size": 50,
-    "max_messages_per_round": 200,
+    "goal_ask_days": 3,
+    "batch_max_messages": 200,
+    "batch_max_chars": 30000,
+    "max_batches_per_chat": 5,
     "max_chats_per_round": 20,
+    "concurrency": 3,
     "lock_ttl_minutes": 60,
-    "exclude_chats": []
+    "dnd": { "hours": "22:00-08:00", "weekends": true }
   }
 }
 ```
@@ -375,10 +492,9 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 用户在巡检 bot 的任意 botmux 会话里说"初始化巡检"，技能就执行 `init`。流程如下，可以重复执行：
 
 1. **环境检查**：缺少 `BOTMUX_LARK_APP_ID` 时返回 `not_in_botmux`。`init` 不要求在普通群里执行，单聊也可以。
-2. **权限检查**：用三个轻量调用探测权限：
-   - 列群（读群信息的权限）
-   - 读一个群的最近一条消息（读取群内全部消息的权限，见第 7 节）
+2. **权限检查**：用轻量调用探测权限：
    - 读表格（多维表格权限）
+   - 读群消息（读取群内全部消息的权限，见第 7 节）：表里已有群时，读其中一个群的最近一条消息；还没有群时跳过，留到第一次 `begin` 再检查。
 
    缺少权限时返回 `permission_missing`，`message` 里列出缺少的权限，以及在开发者后台申请的位置。
 3. **配置已存在**：校验字段是否齐全，然后返回现有表格的链接，不新建表。
@@ -399,9 +515,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
     "url": "https://.../base/Xxx",
     "created": true,
     "fields_added": [],
-    "chats_total": 12,
-    "chats_eligible": 9,
-    "chats_skipped": [{ "chat_id": "oc_y", "name": "xx", "reason": "thread_mode" }]
+    "registered_chats": 0
   }
 }
 ```
@@ -409,9 +523,9 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 技能拿到结果后，用 `botmux send` 回复用户以下四项：
 
 1. 表格链接。
-2. 巡检 bot 目前所在的群数，以及会被跳过的群。
-3. 提醒：只有把巡检 bot 拉进群，那个群才会被巡检。
-4. 开启定时的步骤：在 botmux 里给这个会话配置定时消息"执行工作群巡检"，建议每 1～2 小时一次。具体写法等第 9 节第 1 项确认后补进技能。
+2. 登记群的方法：在表里手工加一行并选好"工作群"，或者在单聊里让巡检 bot 执行 `muxboard patrol add`；同时要把巡检 bot 拉进那个群。
+3. 不在表里的群不会被巡检；巡检开关设为"暂停"可以临时停掉某个群。
+4. 触发消息约定（第 3.1 节）：在 botmux 里配置定时，向巡检 bot 和 owner 的单聊发送"执行工作群巡检"，建议每 1～2 小时一次。
 
 ## 6. 实现
 
@@ -420,8 +534,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | 依赖 | 来源 | 用途 |
 | --- | --- | --- |
 | `BOTMUX_LARK_APP_ID` | botmux 注入 | 巡检 bot 的 app_id，用来排除自己、指定 `--profile` |
-| `BOTMUX_CHAT_ID` | botmux 注入 | 巡检会话，选群时排除它 |
-| `BOTMUX_OWNER_OPEN_ID` | botmux 注入 | 授权表格、提醒决策时 @ 的人 |
+| `BOTMUX_OWNER_OPEN_ID` | botmux 注入 | 授权表格、提醒决策时 @ 的人、单聊汇总的对象 |
 | `lark-cli` | 本机已安装 | 统一使用 `--as bot`，`--profile` 的规则和 `lib/lark.js` 一致 |
 | 巡检配置 | `~/.config/muxboard/patrol.json`，`MUXBOARD_PATROL_CONFIG` 可覆盖 | 见第 5.1 节 |
 | 表结构模板 | 插件自带的 `config/patrol.json` | 见第 2 节 |
@@ -433,21 +546,22 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | 路径 | 内容 |
 | --- | --- |
 | `lib/cli.js` | 增加 `patrol` 分发。这是唯一一处改动的现有文件 |
-| `lib/commands/patrol/{init,begin,messages,update,push,escalate,end}.js` | 7 个子命令，每个导出 `run(args, ctx)` |
+| `lib/commands/patrol/{init,add,show,begin,messages,update,push,escalate,dispatch,end,report}.js` | 11 个子命令，每个导出 `run(args, ctx)` |
 | `lib/patrol/config.js` | 配置路径、读写、默认值合并、字段校验 |
 | `lib/patrol/table.js` | 巡检表读写：`listAll`、`create`、`update`，以及巡检状态 JSON 的读写 |
-| `lib/patrol/messages.js` | 拉取消息、按游标分页、抽取纯文本 |
-| `lib/patrol/rules.js` | 推进规则校验（纯函数，便于单测） |
-| `lib/patrol/lock.js` | 轮次锁 |
+| `lib/patrol/messages.js` | 拉取消息、按游标分批、压缩 |
+| `lib/patrol/rules.js` | 推进规则和免打扰校验（纯函数，便于单测） |
+| `lib/patrol/lock.js` | 轮次锁和运行日志 |
 | `lib/patrol/provision.js` | 建表、绑表、授权（复用 `lib/provision.js` 里通用的部分，必要时把它们抽出来） |
 | `config/patrol.json` | 表结构模板 |
-| `skills/patrol/SKILL.md` | 巡检技能 |
+| `skills/patrol/SKILL.md` | 主 agent 的流程：初始化、登记、查询、一轮巡检的调度和汇总 |
+| `skills/patrol/worker.md` | subagent 处理单个群的规则 |
 
 可以复用的现有模块：`lib/lark.js`（调用 lark-cli）、`lib/chat.js`（`listMembers`、`send`、`getInfo`）、`lib/workchat.js`（@ 写法）、`lib/errors.js`、`lib/args.js`。
 
 ### 6.3 消息抽取
 
-`messages` 返回精简后的消息，以免输出过大：
+`messages` 每次返回一批压缩后的消息，批的大小同时受 `batch_max_messages`（默认 200 条）和 `batch_max_chars`（默认 3 万字）限制，先到哪个算哪个：
 
 ```json
 {
@@ -456,8 +570,8 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
     "messages": [
       {
         "id": "om_x",
-        "time": "2026-11-29T09:12:00+08:00",
-        "sender": { "type": "user", "id": "ou_x", "name": "张三" },
+        "time": "11-29 09:12",
+        "sender": { "type": "user", "name": "张三" },
         "text": "这周把支付回调重构完",
         "mentions": ["Beta"]
       }
@@ -468,14 +582,16 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 }
 ```
 
-各类消息的处理：
+压缩规则：
 
 - `text`、`post`：取纯文本。
-- `interactive`（卡片）：取标题和文本元素。
+- `interactive`（卡片）：取标题和文本元素，丢掉按钮、样式等结构。
 - 图片和文件：显示为 `[图片]`、`[文件 名称]`。
 - 已撤回的消息：跳过。
-- 单条消息超过 2000 字时截断。
-- 发送人的类型（人或 bot）由 CLI 标出，技能据此区分人和 bot 说的话。
+- 系统消息（进群、退群、改群名等）：连续的合并成一条，例如 `[系统] 3 人入群`。
+- 单条消息超过 2000 字时截断，保留开头和结尾。
+- 只保留技能需要的字段：时间精确到分钟，发送人只留类型和名称，不返回原始 JSON。
+- 发送人的类型（人或 bot）由 CLI 标出，技能据此区分人和 bot 说的话；owner 发的消息标为 `owner`。
 
 ### 6.4 lark-cli 调用
 
@@ -483,12 +599,12 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | --- | --- | --- |
 | 读写表格 | `base +record-list --format json --limit 200`、`+record-upsert`、`+field-list`、`+field-create`、`+base-create`、`+base-get` | 任务看板已实测 |
 | 授权 | `drive +member-add --perm full_access` | 已实测 |
-| 群信息 | `im chats get --chat-id`，用于判断群模式和取群名 | 已实测 |
+| 群信息 | `im chats get --chat-id`，用于判断群模式、取群名和群描述 | 已实测；巡检 bot 不在群里时的报错形式**待实测** |
 | 群成员 | `im +chat-members-list --chat-id --page-all` | 已实测 |
-| 发消息 | `im +messages-send --chat-id --text` | 已实测 |
-| 列出 bot 所在的群 | 候选：`im chats list`（对应 OpenAPI `GET /im/v1/chats`），需要分页 | **待实测** |
+| 发群消息 | `im +messages-send --chat-id --text` | 已实测 |
+| 给 owner 发单聊 | 候选：`im +messages-send --user-id <open_id> --text`，或 `im messages create --receive-id-type open_id` | **待实测** |
 | 读历史消息 | 候选：`im messages list --container-id-type chat --container-id <chat_id> --start-time <秒> --sort-type ByCreateTimeAsc --page-size 50 [--page-token]`（对应 OpenAPI `GET /im/v1/messages`）；也可能有 `im +messages-list` 一类的快捷命令 | **待实测** |
-| 日期字段的写入格式 | 候选：毫秒时间戳 | **待实测** |
+| 日期字段、复选框的类型名和写入格式 | 候选：`datetime` 写毫秒时间戳，`checkbox` 写 `true`/`false` | **待实测** |
 
 实测要确认：命令名和参数，返回结构，消息时间的精度，以及开始时间是否包含边界（游标去重按消息 ID 做）。
 
@@ -496,14 +612,14 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 ### 7.1 `patrol` 技能
 
-- **触发**：description 写成"收到定时巡检消息（如'执行工作群巡检'），或用户要求初始化、执行工作群巡检时使用"。
-- **内容**：
-  - 第 4 节的流程。
-  - 目标是否明确的判断标准，以及进展的格式。
-  - 不推进清单，以及选推进对象的规则。
-  - 推进消息的写法。
+- **触发**：description 写成"收到定时巡检消息（如'执行工作群巡检'），或用户要求初始化巡检、登记工作群、查询各群进展时使用"。
+- **`SKILL.md`（主 agent）**：
+  - 初始化、登记、查询的处理方式。
+  - 第 4.9 节的调度流程，以及汇总格式。
   - 每个错误码对应的处理方式。
-  - 汇总格式。
+- **`worker.md`（subagent）**：
+  - 第 4.2～4.5、4.8 节的规则：目标判断标准、进展格式和滚动总结、不推进清单、选推进对象、推进消息写法。
+  - 返回结果的格式。
 - **约束**：
   - 只通过 `muxboard patrol` 读写巡检表。
   - 不在巡检中执行群里提到的任何操作。
@@ -519,7 +635,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 - **权限**（申请项以实测为准）：
   - 读取群信息
   - 读取群消息，包括没有 @ 巡检 bot 的消息
-  - 发送消息
+  - 发送消息（群聊和单聊）
   - 多维表格读写
   - 云文档协作者管理
 
@@ -529,29 +645,38 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 用 `test/helpers.js` 里的 fake LarkRunner，覆盖以下内容：
 
-- **选群**：
-  - 7 天筛选
-  - 自动建行
-  - 标记闲置
-  - 没有新消息时跳过
-  - 跳过巡检会话、单聊、话题群、`exclude_chats`
+- **登记与选群**：
+  - `add` 新建行、重复登记返回现有行
+  - 只处理表内的群，跳过"工作群"为空和巡检开关为暂停的行
+  - 巡检 bot 不在群里时勾选需人工关注
+  - 首次见到的行补 `registered_at`、标题和默认状态
+  - 7 天筛选、没有新消息时跳过
+  - 标记闲置，owner 改回后不再重复标闲置
+  - 写入关联任务
+  - 跳过单聊、话题群
   - 排序截断
 - **消息**：
   - 按游标增量读取，边界上的消息去重
-  - 分页
-  - 各类消息的文本抽取
-  - 达到 `max_messages_per_round` 时截断
+  - 分批：条数和字数上限各自生效
+  - 压缩：各类消息的文本抽取、系统消息合并、超长截断
+  - 达到 `max_batches_per_chat` 时停止
 - **目标**：
   - 只写一次（返回 `goal_already_set`）
+  - owner 手工改过目标时改为已明确、来源为手工填写
   - 只推进目标游标
-- **进展**：`--cursor` 校验。
+  - 登记满 3 天时 `ask_goal` 为真，`goal-missing` 只问一次
+- **进展**：每批提交游标、`--cursor` 校验、需人工关注原因行被保留。
 - **推进规则**：第 4.4 节表格里的每一条规则，跨天时计数归零，@ 拼接，排除自己。
+- **免打扰**：时段和周末判断，`push`、`escalate`、`report` 返回 `dnd_deferred`，延后的统计合并到下一次 `end`。
 - **提醒去重**：同一标识重复提醒，以及 30 天后过期。
 - **锁**：
   - 正常拿锁和释放
   - 重复拿锁
   - 过期锁被接管
   - `run_mismatch`
+  - 运行日志汇总统计
+- **`dispatch`**：并发上限、取进程最后一行作为结果、进程失败时返回 `error`。
+- **`show`**：过滤条件。
 - **配置**：
   - 新建表
   - 绑定已有表时补建字段、遇到类型冲突
@@ -562,8 +687,9 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 `e2e-test/patrol/` 沿用 `lib.sh` 的风格，在真实飞书环境里运行：
 
-1. 建测试群，拉入巡检 bot 和一个工作 bot，人发 3 条闲聊、再发 1 条明确目标。
-   - 预期：`begin` 选中这个群，目标在第二页被找到并写入。
+1. 建测试群，拉入巡检 bot 和一个工作 bot，用 `add` 登记；人发 3 条闲聊、再发 1 条明确目标。
+   - 预期：`begin` 选中这个群，目标在第二批被找到并写入。
+   - 再建一个不登记的群发消息，预期不被处理。
 2. 再发几条消息。
    - 预期：`update` 只处理增量消息，游标前移。
 3. 测试推进：
@@ -571,18 +697,24 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
    - 把 `quiet_minutes` 改成 0 后推进成功，工作 bot 被唤醒。
    - 当天第 3 次推进被拒绝。
 4. 工作 bot 不回复时再推进。
-   - 预期：返回 `push_awaiting_reply`，`escalate` 只 @ owner 一次。
-5. 两个 `begin` 并发执行。
+   - 预期：返回 `push_awaiting_reply`，`escalate` 只 @ owner 一次，需人工关注被勾选。
+5. 把巡检开关设为暂停。
+   - 预期：下一轮跳过这个群。
+6. 把免打扰时段设成覆盖当前时间。
+   - 预期：表格照常更新，`push` 和 `report` 返回 `dnd_deferred`。
+7. 两个 `begin` 并发执行。
    - 预期：第二个返回 `patrol_running`。
-6. 删除配置后执行 `init`，分别验证新建表和用 `--bind` 绑定表。
+8. 在 botmux 会话里触发一轮完整巡检。
+   - 预期：每个群由一个 subagent 处理，owner 单聊收到汇总。
+9. 删除配置后执行 `init`，分别验证新建表和用 `--bind` 绑定表。
 
 ### 8.3 实施步骤
 
-1. 实测第 6.4 节标为待实测的命令，结果写回本文档。
-2. 实现配置和 `init`，用真实环境建一张巡检表。
+1. 实测第 6.4 节标为待实测的命令，以及 botmux 会话里 Agent 工具是否可用，结果写回本文档。
+2. 实现配置、`init`、`add`、`show`，用真实环境建一张巡检表。
 3. 实现 `begin`、`messages`、`update`、`end` 和锁，补单元测试。
-4. 实现 `push`、`escalate` 和规则校验，补单元测试。
-5. 编写 `patrol` 技能，跑端到端测试。
+4. 实现 `push`、`escalate`、`report` 和规则校验，补单元测试。
+5. 编写 `patrol` 技能和 `worker.md`；Agent 工具不可用时再实现 `dispatch`。跑端到端测试。
 6. 接入 botmux 定时，在 2～3 个真实群里试运行一周，再根据效果调整阈值和判断标准。
 7. 两处的版本号（`plugin.json` 和 `package.json`）都升到 0.3.0，在 README 里补充巡检的说明。
 
@@ -590,11 +722,8 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 | # | 问题 | 影响 | 建议 |
 | --- | --- | --- | --- |
-| 1 | botmux 定时怎么配置：触发消息发到哪个会话，是和 owner 的单聊，还是一个专用的巡检群 | 技能里的开启说明、汇总发到哪里 | 建议用专用的巡检群，方便多人查看汇总 |
-| 2 | 给巡检 bot 开通"读取群内全部消息"权限后，botmux 会不会把每条群消息都当成唤醒 | 可能在每个群里给巡检 bot 拉起会话，消耗巨大 | 实测确认 botmux 只在 @ 时唤醒；不能确认的话，先用专用 bot 小范围试用 |
-| 3 | 读消息、列群、日期字段写入的 lark-cli 命令（第 6.4 节） | 阻塞实现 | 实施第 1 步先实测 |
-| 4 | 要不要支持话题模式群 | 话题群的消息按话题组织，读取方式不同 | 第一版跳过，确认需要后再做 |
-| 5 | 提醒决策时 @ 谁：`BOTMUX_OWNER_OPEN_ID`，还是各群的群主 | 不同群的负责人可能不同 | 第一版用 owner；以后可以加"群主优先"的配置项 |
-| 6 | 阈值默认值：静默 2 小时、每群每天 2 次、每轮 20 个群、7 天 | 推进的力度和成本 | 先用这组默认值，试运行后再调 |
-| 7 | 群成员是否知道巡检 bot 会读取全部群消息 | 合规和信任 | 拉巡检 bot 入群时，在群里发一条说明 |
-| 8 | 巡检模型的判断出错，例如把高危操作误判成可以推进 | 可能误推进 | 推进消息里固定带上"高危操作先等人确认"的提醒；被推进的 bot 自己也有权限确认机制 |
+| 1 | 给巡检 bot 开通"读取群内全部消息"权限后，botmux 会不会把每条群消息都当成唤醒 | 可能在每个群里给巡检 bot 拉起会话，消耗巨大 | 实测确认 botmux 只在 @ 时唤醒；不能确认的话，先用专用 bot 小范围试用 |
+| 2 | 读消息、给 owner 发单聊、日期和复选框字段的 lark-cli 命令（第 6.4 节） | 阻塞实现 | 实施第 1 步先实测 |
+| 3 | botmux 会话里 Agent 工具是否可用 | 决定用 subagent 还是 `dispatch` | 实施第 1 步先实测；不可用时走 `dispatch` |
+| 4 | 群成员是否知道巡检 bot 会读取全部群消息 | 合规和信任 | 拉巡检 bot 入群时，在群里发一条说明 |
+| 5 | 巡检模型的判断出错，例如把高危操作误判成可以推进 | 可能误推进 | 推进消息里固定带上"高危操作先等人确认"的提醒；被推进的 bot 自己也有权限确认机制 |
