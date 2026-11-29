@@ -28,15 +28,25 @@ export async function loadMembers(ctx, chatId) {
   };
 }
 
-/** 读最近 escalate_dedup_days 天的聊天记录并统计推进与提醒。 */
+/**
+ * 读最近 escalate_dedup_days 天的聊天记录并统计推进与提醒。
+ * 返回值的 complete 为假时，表示翻页上限内没读完这段时间，统计可能少算。
+ */
 export async function loadHistory(ctx, chatId, { members, who }) {
   const nowMs = ctx.now().getTime();
-  const messages = await fetchRecent(ctx.run, chatId, {
+  const { messages, complete } = await fetchRecent(ctx.run, chatId, {
     sinceMs: nowMs - ctx.settings.escalate_dedup_days * DAY,
     maxPages: ctx.settings.history_max_pages,
     who,
   });
-  return summarizeHistory(messages, { nowMs, bots: members.bots });
+  return { ...summarizeHistory(messages, { nowMs, bots: members.bots }), complete };
+}
+
+/** 统计不完整时拒绝发消息（失败关闭），避免去重和次数上限失效。 */
+export function requireCompleteHistory(history, settings) {
+  if (history.complete) return;
+  throw new MuxError(PatrolErrorCode.HISTORY_TRUNCATED,
+    `最近 ${settings.escalate_dedup_days} 天的消息超过 ${settings.history_max_pages} 页，推进和提醒记录统计不完整，本轮不发消息；可调大配置 history_max_pages`);
 }
 
 export { requireRow };

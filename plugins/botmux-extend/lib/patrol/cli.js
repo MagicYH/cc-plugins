@@ -59,7 +59,10 @@ export async function runPatrol(argv, env = process.env) {
   }
   if (config && command !== 'init') checkPatrolConfig(config, template, configPath);
 
-  const assistant = config?.assistant_app_id ?? flags.assistant ?? env.BOTMUX_LARK_APP_ID;
+  // init 时以 --assistant 为准（与 init.js 一致），其余命令以配置为准
+  const assistant = command === 'init'
+    ? flags.assistant ?? config?.assistant_app_id ?? env.BOTMUX_LARK_APP_ID
+    : config?.assistant_app_id ?? env.BOTMUX_LARK_APP_ID;
   const run = createPatrolRunner(env, assistant);
   /** @type {PatrolCtx} */
   const ctx = {

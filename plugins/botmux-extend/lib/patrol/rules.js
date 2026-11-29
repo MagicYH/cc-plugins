@@ -79,8 +79,9 @@ export function boardTaskOf(description) {
   return /muxboard task=(rec[A-Za-z0-9]+)/.exec(description ?? '')?.[1] ?? '';
 }
 
-/** 按最后消息时间从新到旧排，取前 max 个；没有新消息的（只为问目标选上的）排在后面。 */
+/** 有新消息的群优先，同类按最后消息时间从新到旧排，取前 max 个；只为问目标选上的群排在后面。 */
 export function limitChats(chats, max) {
-  const sorted = [...chats].sort((a, b) => (b.last_msg_at ?? 0) - (a.last_msg_at ?? 0));
+  const sorted = [...chats].sort((a, b) =>
+    Number(Boolean(b.has_new)) - Number(Boolean(a.has_new)) || (b.last_msg_at ?? 0) - (a.last_msg_at ?? 0));
   return { selected: sorted.slice(0, max), overflow: sorted.slice(max) };
 }

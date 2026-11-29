@@ -12,8 +12,8 @@ export function parsePatrolArgs(argv) {
     const name = arg.startsWith('--') ? arg.slice(2) : null;
     if (!name || !PATROL_SWITCHES.includes(name)) return arg;
     const next = argv[i + 1];
-    // update 的 --attention 不带值；其余情况保持原样（--attention=xxx 不经过这里）
-    return next === undefined || next.startsWith('--') || name === 'attention' ? `--${name}=true` : arg;
+    // 后面跟着取值（如 --attention false）时保留原样，交给子命令校验
+    return next === undefined || next.startsWith('--') ? `--${name}=true` : arg;
   });
   return parseArgs(normalized);
 }

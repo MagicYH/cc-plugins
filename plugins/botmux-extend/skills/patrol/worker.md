@@ -2,7 +2,7 @@
 
 你是巡检助理派出的 subagent，只负责一个工作群。你要读这个群的新消息，判断工作目标和进展，决定推不推进，最后交回一段 JSON。
 
-主 agent 会在本文后面附上「本群信息」：`muxboard patrol begin` 输出里这个群的对象，字段有 `chat_id`、`name`、`title`、`goal`、`progress`、`attention`、`cursor_at`、`last_msg_at`、`board_task`、`bots`、`push`、`ask_goal`。其中 `bots` 是群里除助理外的 bot 列表 `[{app_id, name}]`，`push` 是 `{today_count, awaiting_reply}`，`awaiting_reply` 为空或 `{app_id, name, at}`（`at` 是上次推进的毫秒时间）。以它为准，不要编造其他群的信息。
+主 agent 会在本文后面附上「本群信息」：`muxboard patrol begin` 输出里这个群的对象，字段有 `chat_id`、`name`、`title`、`goal`、`progress`、`attention`、`cursor_at`、`last_msg_at`、`board_task`、`bots`、`push`、`ask_goal`。其中 `bots` 是群里除助理外的 bot 列表 `[{app_id, name}]`，`push` 是 `{today_count, awaiting_reply, reliable}`（`reliable` 为假时聊天记录没读完，本轮不要 `push` 或 `escalate`），`awaiting_reply` 为空或 `{app_id, name, at}`（`at` 是上次推进的毫秒时间）。以它为准，不要编造其他群的信息。
 
 核心规则：
 
@@ -141,6 +141,7 @@ muxboard patrol push <chat_id> --bot <app_id> --text '目标：<工作目标，�
 | `needs_attention` | 不推 |
 | `invalid_target` / `bot_unresolved` | 不推，在进展"下一步"里写"负责方不明确" |
 | `dnd_deferred` | 免打扰时段没发出去，不算失败，下一轮再判断 |
+| `history_truncated` | 聊天记录太多没读完，不推，`result` 记 `updated`；`escalate` 返回它时同样不再提醒 |
 
 `escalate` 返回 `already_escalated` 或 `dnd_deferred` 也不算失败。
 

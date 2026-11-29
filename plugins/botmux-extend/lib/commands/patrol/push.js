@@ -7,13 +7,14 @@ import { assertAssistant } from '../../patrol/identity.js';
 import { checkPush } from '../../patrol/rules.js';
 import { PUSH_MARKER } from '../../patrol/history.js';
 import { mention } from '../../workchat.js';
-import { loadMembers, loadHistory, requireRow } from '../../patrol/session.js';
+import { loadMembers, loadHistory, requireRow, requireCompleteHistory } from '../../patrol/session.js';
+import { stripAt } from '../../patrol/text.js';
 
 export const CAUTION = '涉及技术方案取舍或高危操作时，请先在群里说明并等人确认，不要直接执行。';
 
 /** 推进消息全文。 */
 export function formatPush(target, body) {
-  const text = body.trim();
+  const text = stripAt(body).trim();
   return `${mention(target.open_id, target.name ?? target.app_id)} ${PUSH_MARKER}\n${text}${text.includes(CAUTION) ? '' : `\n${CAUTION}`}`;
 }
 
@@ -27,6 +28,7 @@ export async function run({ positionals, flags }, ctx) {
   const loaded = await loadMembers(ctx, chatId);
   const target = loaded.members.bots.find((b) => b.app_id === targetAppId && b.app_id !== ctx.config.assistant_app_id) ?? null;
   const history = await loadHistory(ctx, chatId, loaded);
+  requireCompleteHistory(history, ctx.settings);
   const blocked = checkPush({
     target, targetAppId, selfAppId: ctx.config.assistant_app_id, attention: row.attention,
     history, settings: ctx.settings, nowMs: ctx.now().getTime(),

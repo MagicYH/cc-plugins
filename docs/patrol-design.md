@@ -436,6 +436,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
 | `invalid_target` / `bot_unresolved` | 对象是自己或不在群里 | 记入结果 |
 | `already_escalated` | 这件事已提醒过 | 不算失败 |
 | `dnd_deferred` | 免打扰时段，消息没发 | 不算失败，下一轮再判断 |
+| `history_truncated` | 最近 7 天的消息超过翻页上限（`history_max_pages`，默认 40 页），推进和提醒记录统计不完整，push / escalate 都不发 | 本轮不推进、不提醒，记入结果；消息多的群可调大上限 |
 
 ### C. 配置和表模板
 
@@ -503,7 +504,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
         "last_msg_at": 1764400000000,
         "board_task": "",
         "bots": [{ "app_id": "cli_xxx", "name": "Beta" }],
-        "push": { "today_count": 0, "awaiting_reply": null },
+        "push": { "today_count": 0, "awaiting_reply": null, "reliable": true },
         "ask_goal": false
       }
     ],
@@ -514,6 +515,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
 ```
 
 - `push.awaiting_reply` 不为空时，表示上次推的对象之后还没在群里说过话，值是 `{"app_id", "name", "at"}`。
+- `push.reliable` 为假时，表示聊天记录没读完、次数和回应情况可能不准，这个群本轮不推进、不提醒。
 - `ask_goal` 为真时，表示这个群该问 owner 目标了。
 - `bots` 是群内除助理外的 bot，subagent 按名字取 `app_id` 调 `push`。
 - `skipped[].reason` 取值：`no_work_chat`、`not_member`、`thread_mode`、`no_new_messages`、`round_limit`、`error`（`error` 时带 `message`）。

@@ -8,7 +8,8 @@ import { assertAssistant } from '../../patrol/identity.js';
 import { checkEscalate, ASK_GOAL_KEY } from '../../patrol/rules.js';
 import { ESCALATE_MARKERS } from '../../patrol/history.js';
 import { mention } from '../../workchat.js';
-import { loadMembers, loadHistory, requireRow, ownerOpenId } from '../../patrol/session.js';
+import { loadMembers, loadHistory, requireRow, ownerOpenId, requireCompleteHistory } from '../../patrol/session.js';
+import { stripAt } from '../../patrol/text.js';
 
 const ALL_MARKERS = Object.values(ESCALATE_MARKERS);
 
@@ -28,7 +29,7 @@ export function resolveKey(kind, key, history) {
 
 /** 提醒全文：第一行 "@owner 【标记】<正文第一行> #<标识>"，其余行原样附在后面。 */
 export function formatEscalation({ ownerId, ownerName, kind, key, body }) {
-  let text = body.trim();
+  let text = stripAt(body).trim();
   for (const m of ALL_MARKERS) if (text.startsWith(m)) text = text.slice(m.length).trimStart();
   const [first, ...rest] = text.split('\n');
   const head = `${mention(ownerId, ownerName ?? 'owner')} ${ESCALATE_MARKERS[kind]}${first} #${key}`;
@@ -48,6 +49,7 @@ export async function run({ positionals, flags }, ctx) {
   const ownerId = ownerOpenId(ctx, { required: true });
   const loaded = await loadMembers(ctx, chatId);
   const history = await loadHistory(ctx, chatId, loaded);
+  requireCompleteHistory(history, ctx.settings);
   const key = resolveKey(kind, flags.key, history);
   const blocked = checkEscalate({ key, history, settings: ctx.settings, nowMs: ctx.now().getTime() });
   if (blocked) throw new MuxError(blocked.code, blocked.message);

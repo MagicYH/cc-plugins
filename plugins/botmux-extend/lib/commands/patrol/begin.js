@@ -4,6 +4,7 @@ import { assertAssistant } from '../../patrol/identity.js';
 import { planUpdate } from '../../patrol/table.js';
 import { latestMessage, earliestMessage } from '../../patrol/messages.js';
 import { isDnd, shouldAskGoal, boardTaskOf, limitChats } from '../../patrol/rules.js';
+import { isNotMemberError } from '../../patrol/im.js';
 import { loadMembers, loadHistory } from '../../patrol/session.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -38,41 +39,40 @@ export async function run(_args, ctx) {
   const { selected, overflow } = limitChats(candidates, settings.max_chats_per_round);
   for (const chat of overflow) skipped.push({ chat_id: chat.chat_id, reason: 'round_limit' });
 
-  // 推进统计和群内 bot 只为选中的群读，避免为跳过的群多翻聊天记录
+  // 有新消息的群在截断之后才读推进统计，避免为不处理的群多翻聊天记录
   const chats = [];
   for (const chat of selected) {
     try {
-      const { members, bots, who } = chat._members;
-      const history = await loadHistory(ctx, chat.chat_id, { members, who });
-      const { _members, _earliestAt, ...rest } = chat;
-      const ask_goal = shouldAskGoal({ goal: chat.goal, earliestAt: _earliestAt, history, settings, nowMs });
-      if (!rest.has_new && !ask_goal) {
-        skipped.push({ chat_id: chat.chat_id, reason: 'no_new_messages' });
-        continue;
-      }
+      const { _members, _earliestAt, _history, has_new, ...rest } = chat;
+      const history = _history ?? await loadHistory(ctx, chat.chat_id, _members);
+      const ask_goal = _history ? true : shouldAskGoal({ goal: chat.goal, earliestAt: _earliestAt, history, settings, nowMs });
       chats.push({
         ...rest,
-        bots: bots.map((b) => ({ app_id: b.app_id, name: b.name })),
-        push: { today_count: history.today_count, awaiting_reply: history.awaiting_reply },
+        bots: _members.bots.map((b) => ({ app_id: b.app_id, name: b.name })),
+        // reliable 为假：聊天记录没读完，次数和回应情况可能不准，这个群本轮不要推进或提醒
+        push: { today_count: history.today_count, awaiting_reply: history.awaiting_reply, reliable: history.complete },
         ask_goal,
       });
     } catch (err) {
       skipped.push({ chat_id: chat.chat_id, reason: 'error', message: err.message });
     }
   }
-  for (const c of chats) delete c.has_new;
 
   return { dnd: isDnd(nowMs, settings.dnd), chats, skipped, attention_marked: attentionMarked };
 }
 
 /** 检查一行：返回 {skip, marked} 或 {chat}。 */
 async function inspect(ctx, row, nowMs) {
+  const { settings } = ctx;
   let info;
   try {
     info = await ctx.im.getChatInfo(row.chat_id);
-  } catch {
+  } catch (err) {
+    // 只有已知的"群不存在/不在群"错误才勾选需人工关注；其他错误交给外层记为 error，不写表
+    if (!isNotMemberError(err)) throw err;
     info = null;
   }
+  // 助理不在群里或群已解散时，接口可能只返回少量字段，读不到群模式
   if (!info?.chat_mode) {
     if (row.attention) return { skip: 'not_member' };
     await ctx.table.updateRow(row.record_id, planUpdate(row, { attention: true, reason: NOT_MEMBER_REASON }));
@@ -85,16 +85,22 @@ async function inspect(ctx, row, nowMs) {
     row.title = info.name;
   }
 
-  const latest = await latestMessage(ctx.run, row.chat_id, nowMs - ctx.settings.scan_days * DAY);
+  const latest = await latestMessage(ctx.run, row.chat_id, nowMs - settings.scan_days * DAY);
   const hasNew = Boolean(latest && (row.cursor_at === null || latest.create_time > row.cursor_at));
   let earliestAt = null;
+  let history = null;
+  let members;
   if (!hasNew) {
-    // 没有新消息时，只有"目标为空、可能该问 owner"的群还要继续看
+    // 没有新消息时，只有"目标为空、该问 owner"的群还要处理；在截断名额之前就判断是否已问过
     if (row.goal) return { skip: 'no_new_messages' };
     earliestAt = (await earliestMessage(ctx.run, row.chat_id))?.create_time ?? null;
-    if (!earliestAt || nowMs - earliestAt < ctx.settings.goal_ask_days * DAY) return { skip: 'no_new_messages' };
-  } else if (!row.goal) {
-    earliestAt = (await earliestMessage(ctx.run, row.chat_id))?.create_time ?? null;
+    if (!earliestAt || nowMs - earliestAt < settings.goal_ask_days * DAY) return { skip: 'no_new_messages' };
+    members = await loadMembers(ctx, row.chat_id);
+    history = await loadHistory(ctx, row.chat_id, members);
+    if (!shouldAskGoal({ goal: row.goal, earliestAt, history, settings, nowMs })) return { skip: 'no_new_messages' };
+  } else {
+    if (!row.goal) earliestAt = (await earliestMessage(ctx.run, row.chat_id))?.create_time ?? null;
+    members = await loadMembers(ctx, row.chat_id);
   }
 
   return {
@@ -111,7 +117,8 @@ async function inspect(ctx, row, nowMs) {
       board_task: boardTaskOf(info.description),
       has_new: hasNew,
       _earliestAt: earliestAt,
-      _members: await loadMembers(ctx, row.chat_id),
+      _members: members,
+      _history: history,
     },
   };
 }

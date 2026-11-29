@@ -1,7 +1,10 @@
 // muxboard patrol show —— 列出各群的精简信息，只读表，不调飞书消息接口。
 
+import { assertAssistant } from '../../patrol/identity.js';
+
 /** @type {import('../../context.js').CommandRun} */
 export async function run({ flags }, ctx) {
+  await assertAssistant(ctx);
   let rows = await ctx.table.listRows();
   if (flags.attention === 'true') rows = rows.filter((r) => r.attention);
   return {

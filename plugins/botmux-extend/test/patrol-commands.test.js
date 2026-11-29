@@ -29,7 +29,7 @@ test('begin：只处理表内有新消息的群，带上群内 bot 和推进统�
   assert.equal(c.chat_id, 'oc_a');
   assert.equal(c.last_msg_at, NOW - 3 * HOUR);
   assert.deepEqual(c.bots, [{ app_id: 'cli_beta', name: 'Beta' }]);
-  assert.deepEqual(c.push, { today_count: 0, awaiting_reply: null });
+  assert.deepEqual(c.push, { today_count: 0, awaiting_reply: null, reliable: true });
   assert.equal(c.ask_goal, false);
   assert.equal('has_new' in c, false);
   assert.equal('_members' in c, false);
@@ -43,7 +43,7 @@ test('begin：没有新消息、7 天无消息时跳过', async () => {
 });
 
 test('begin：助理不在群里时勾选需人工关注并写明原因', async () => {
-  const { ctx, table } = patrolCtx({ rows: [row()], chatInfo: new Error('not in chat') });
+  const { ctx, table } = patrolCtx({ rows: [row()], chatInfo: new Error('{"code":99992356,"message":"chat not found"}') });
   const r = await begin(args(), ctx);
   assert.equal(r.attention_marked, 1);
   assert.deepEqual(r.skipped, [{ chat_id: 'oc_a', reason: 'not_member' }]);
@@ -94,7 +94,7 @@ test('begin：按最后消息时间排序并截断数量', async () => {
 test('begin：上次推进后对象没回应时给出 awaiting_reply', async () => {
   const { ctx } = patrolCtx({ rows: [row({ cursor_at: NOW - 5 * HOUR })], items: [pushMsg(NOW - 4 * HOUR), raw({ at: NOW - 3 * HOUR })] });
   const c = (await begin(args(), ctx)).chats[0];
-  assert.deepEqual(c.push, { today_count: 1, awaiting_reply: { app_id: 'cli_beta', name: 'Beta', at: NOW - 4 * HOUR } });
+  assert.deepEqual(c.push, { today_count: 1, awaiting_reply: { app_id: 'cli_beta', name: 'Beta', at: NOW - 4 * HOUR }, reliable: true });
 });
 
 test('begin：身份不一致时报 assistant_mismatch', async () => {
@@ -316,4 +316,57 @@ test('init：已有配置时只校验，缺读消息权限时报 permission_miss
     throw new MuxError('lark_error', '{"code":99991672,"message":"Access denied, scope im:message.group_msg required"}');
   };
   await assert.rejects(init(args(), noPerm.ctx), { code: 'permission_missing' });
+});
+
+// ---- 审查修复 ----
+test('begin：查群信息的未知错误记为 error，不勾选需人工关注', async () => {
+  const { ctx, table } = patrolCtx({ rows: [row()], chatInfo: new Error('{"code":500,"message":"timeout"}') });
+  const r = await begin(args(), ctx);
+  assert.deepEqual(r.skipped.map((s) => s.reason), ['error']);
+  assert.equal(r.attention_marked, 0);
+  assert.equal(table.updates.length, 0);
+});
+
+test('begin：已问过目标的无新消息群不占名额，有新消息的群优先', async () => {
+  const asked = raw({ at: NOW - HOUR, who: 'self', text: '@_user_1 【请明确目标】请说目标 #明确目标' });
+  const items = [raw({ at: NOW - 5 * DAY }), asked, raw({ at: NOW - 2 * HOUR })];
+  const rows = [
+    row({ record_id: 'r1', chat_id: 'oc_1', goal: '', cursor_at: NOW }),
+    row({ record_id: 'r2', chat_id: 'oc_2', cursor_at: NOW - 3 * HOUR }),
+  ];
+  const { ctx } = patrolCtx({ rows, items, settings: { max_chats_per_round: 1 } });
+  const r = await begin(args(), ctx);
+  assert.deepEqual(r.chats.map((c) => c.chat_id), ['oc_2']);
+  assert.deepEqual(r.skipped, [{ chat_id: 'oc_1', reason: 'no_new_messages' }]);
+});
+
+test('聊天记录没读完时：begin 标 reliable=false，push/escalate 失败关闭', async () => {
+  const many = Array.from({ length: 60 }, (_, i) => raw({ at: NOW - 3 * HOUR - i * MIN }));
+  const opts = { rows: [row({ cursor_at: NOW - DAY })], items: many, settings: { history_max_pages: 1 } };
+  assert.equal((await begin(args(), patrolCtx(opts).ctx)).chats[0].push.reliable, false);
+  const p = patrolCtx(opts);
+  await assert.rejects(push(args(['oc_a'], { bot: 'cli_beta', text: 'x' }), p.ctx), { code: 'history_truncated' });
+  await assert.rejects(escalate(args(['oc_a'], { key: 'k', text: 'x' }), p.ctx), { code: 'history_truncated' });
+  assert.equal(p.sent.length, 0);
+});
+
+test('push/escalate：正文里的 <at> 标签被剥掉，只留 CLI 自己加的 @', async () => {
+  const { ctx, sent } = patrolCtx({ items: quiet });
+  await push(args(['oc_a'], { bot: 'cli_beta', text: '请 <at user_id="ou_zero">Zero</at> 也看下 <at user_id="all"></at>' }), ctx);
+  assert.equal((sent[0].text.match(/<at /g) ?? []).length, 1);
+  assert.match(sent[0].text, /请 Zero 也看下/);
+  await escalate(args(['oc_a'], { key: 'k', text: '<at user_id="ou_zero">Zero</at> 决策' }), ctx);
+  assert.equal((sent[1].text.match(/<at /g) ?? []).length, 1);
+  assert.match(sent[1].text, /【需要决策】Zero 决策 #k/);
+});
+
+test('update：--attention false 经参数解析后报 invalid_args', async () => {
+  const { parsePatrolArgs } = await import('../lib/patrol/args.js');
+  const { flags } = parsePatrolArgs(['update', 'oc_a', '--attention', 'false']);
+  assert.equal(flags.attention, 'false');
+  await assert.rejects(update(args(['oc_a'], flags), patrolCtx().ctx), { code: 'invalid_args' });
+});
+
+test('show：身份不一致时报 assistant_mismatch', async () => {
+  await assert.rejects(show(args(), patrolCtx({ whoamiId: 'cli_other' }).ctx), { code: 'assistant_mismatch' });
 });

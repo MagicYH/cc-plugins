@@ -33,9 +33,10 @@ function parseContent(raw) {
 }
 
 function replaceMentions(text, mentions = []) {
-  let out = text.replace(/@_all\b/g, '@所有人');
-  for (const m of mentions) if (m.key) out = out.split(m.key).join(`@${m.name ?? ''}`);
-  return out;
+  const names = new Map(mentions.filter((m) => m.key).map((m) => [m.key, m.name ?? '']));
+  return text
+    .replace(/@_all\b/g, '@所有人')
+    .replace(/@_user_\d+/g, (key) => (names.has(key) ? `@${names.get(key)}` : key));
 }
 
 function postText(content) {
@@ -208,7 +209,9 @@ export async function fetchBatch(run, chatId, { after = 0, maxMessages, maxChars
         prev.time = msg.time;
         continue;
       }
-      if (out.length && (out.length >= maxMessages || chars + msg.text.length > maxChars)) {
+      // 下一批按 create_time 严格大于续读，所以不能在同一毫秒的连续消息中间截断
+      const sameMs = prev && msg.create_time === prev.create_time;
+      if (out.length && !sameMs && (out.length >= maxMessages || chars + msg.text.length > maxChars)) {
         more = true;
         break outer;
       }
@@ -236,7 +239,10 @@ export async function earliestMessage(run, chatId) {
   return item ? { id: item.message_id, create_time: Number(item.create_time) } : null;
 }
 
-/** 从现在往回读到 since（毫秒）为止，最多 maxPages 页，返回压缩后的消息（时间倒序）。 */
+/**
+ * 从现在往回读到 since（毫秒）为止，最多 maxPages 页。
+ * @returns {Promise<{messages: Array, complete: boolean}>} messages 时间倒序；complete 为假表示页数用完、没读到 since
+ */
 export async function fetchRecent(run, chatId, { sinceMs, maxPages, who }) {
   const out = [];
   let pageToken = null;
@@ -250,5 +256,5 @@ export async function fetchRecent(run, chatId, { sinceMs, maxPages, who }) {
     }
     pageToken = page.hasMore ? page.pageToken : null;
   } while (pageToken && pages < maxPages);
-  return out;
+  return { messages: out, complete: !pageToken };
 }

@@ -77,3 +77,17 @@ test('最新、最早一条消息', async () => {
   assert.equal((await earliestMessage(run, 'oc_a')).create_time, 1000);
   assert.equal(await latestMessage(run, 'oc_a', 20000), null);
 });
+
+test('增量读：不在同一毫秒的连续消息中间截断', async () => {
+  const items = [raw({ id: 'a', at: 1000 }), raw({ id: 'b', at: 2000 }), raw({ id: 'c', at: 2000 }), raw({ id: 'd', at: 3000 })];
+  const { run } = routerRun(items);
+  const first = await fetchBatch(run, 'oc_a', { after: 0, maxMessages: 2, maxChars: 1000, who });
+  assert.deepEqual(first.messages.map((m) => m.id), ['a', 'b', 'c']);
+  const next = await fetchBatch(run, 'oc_a', { after: first.last_create_time, maxMessages: 2, maxChars: 1000, who });
+  assert.deepEqual(next.messages.map((m) => m.id), ['d']);
+});
+
+test('压缩：@_user_1 不会误匹配 @_user_10', () => {
+  const mentions = Array.from({ length: 10 }, (_, i) => ({ key: `@_user_${i + 1}`, id: `ou_${i + 1}`, name: `人${i + 1}` }));
+  assert.equal(norm(raw({ at: 1, text: '@_user_1 和 @_user_10', mentions })).text, '@人1 和 @人10');
+});

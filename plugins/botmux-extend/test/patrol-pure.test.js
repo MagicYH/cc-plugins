@@ -107,6 +107,8 @@ test('关联任务和数量截断', () => {
   const { selected, overflow } = limitChats([{ chat_id: 'a', last_msg_at: 1 }, { chat_id: 'b', last_msg_at: 3 }, { chat_id: 'c', last_msg_at: null }], 2);
   assert.deepEqual(selected.map((c) => c.chat_id), ['b', 'a']);
   assert.deepEqual(overflow.map((c) => c.chat_id), ['c']);
+  const prio = limitChats([{ chat_id: 'old', last_msg_at: 9, has_new: false }, { chat_id: 'new', last_msg_at: 1, has_new: true }], 1);
+  assert.deepEqual(prio.selected.map((c) => c.chat_id), ['new']);
 });
 
 // ---- 写表约定 ----
@@ -181,4 +183,5 @@ test('绑表：按列名对字段，区分缺失和类型冲突', () => {
 test('参数：--attention 作为开关', () => {
   assert.deepEqual(parsePatrolArgs(['update', 'oc_a', '--attention', '--cursor', '5']).flags, { attention: 'true', cursor: '5' });
   assert.deepEqual(parsePatrolArgs(['show', '--attention']).flags, { attention: 'true' });
+  assert.deepEqual(parsePatrolArgs(['update', 'oc_a', '--attention', 'false']).flags, { attention: 'false' });
 });

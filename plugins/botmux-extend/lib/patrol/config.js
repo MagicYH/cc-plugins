@@ -19,7 +19,7 @@ import { PatrolErrorCode } from './errors.js';
  * @property {number} max_batches_per_chat 每轮每群最多读几批（由 subagent 遵守）
  * @property {number} max_chats_per_round  每轮最多处理几个群
  * @property {number} concurrency          同时运行的 subagent 数（由主 agent 遵守）
- * @property {number} history_max_pages    统计推进/提醒记录时最多往回翻几页（每页 50 条）
+ * @property {number} history_max_pages    统计推进/提醒记录时最多往回翻几页（每页 50 条），读不完时 push/escalate 报 history_truncated
  * @property {number} escalate_dedup_days  同一事项在这么多天内只提醒一次
  * @property {{hours: string, weekends: boolean}} dnd 免打扰时段（东八区），hours 形如 "22:00-08:00"，空串表示不按小时
  */
@@ -47,7 +47,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   max_batches_per_chat: 5,
   max_chats_per_round: 20,
   concurrency: 3,
-  history_max_pages: 10,
+  history_max_pages: 40,
   escalate_dedup_days: 7,
   dnd: Object.freeze({ hours: '22:00-08:00', weekends: true }),
 });

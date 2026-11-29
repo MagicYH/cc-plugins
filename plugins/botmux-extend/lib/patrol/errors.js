@@ -20,4 +20,5 @@ export const PatrolErrorCode = Object.freeze({
   INVALID_TARGET: 'invalid_target',
   ALREADY_ESCALATED: 'already_escalated',
   DND_DEFERRED: 'dnd_deferred',
+  HISTORY_TRUNCATED: 'history_truncated',
 });
