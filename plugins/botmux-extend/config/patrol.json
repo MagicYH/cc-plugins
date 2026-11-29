@@ -1,0 +1,12 @@
+{
+  "base_name": "工作群巡检",
+  "table_name": "工作群",
+  "fields": {
+    "title": { "name": "任务标题", "type": "text" },
+    "work_chat": { "name": "工作群", "type": "group_chat", "multiple": false },
+    "goal": { "name": "工作目标", "type": "text" },
+    "progress": { "name": "工作进展", "type": "text" },
+    "attention": { "name": "需人工关注", "type": "checkbox" },
+    "cursor_at": { "name": "最后更新时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+  }
+}

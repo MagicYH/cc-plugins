@@ -6,6 +6,7 @@ import { createBoard } from './board.js';
 import { createChat } from './chat.js';
 import { boardConfigPath, readBoardConfig, writeBoardConfig, loadBoardTemplate, checkBoardConfig } from './config.js';
 import { provisionBoard } from './provision.js';
+import { runPatrol } from './patrol/cli.js';
 
 const COMMANDS = ['init', 'show', 'start', 'children', 'add', 'split', 'assign', 'unassign', 'status', 'output'];
 
@@ -21,7 +22,8 @@ const USAGE = `muxboard <命令> [参数]
   assign <子任务ID> --bot <app_id>                                  分派子任务
   unassign <子任务ID> [--note <原因>]                               收回已分派的子任务
   status <任务ID> <进行中|阻塞|已完成> [--note <说明>]              更新状态
-  output <任务ID> <内容>                                            写入产出`;
+  output <任务ID> <内容>                                            写入产出
+  patrol <子命令>                                                   工作群巡检，见 muxboard patrol help`;
 
 function print(obj) {
   process.stdout.write(JSON.stringify(obj, null, 2) + '\n');
@@ -33,6 +35,11 @@ function print(obj) {
  */
 export async function main(argv, env = process.env) {
   try {
+    // 巡检子命令自带身份和配置处理（可在 botmux 外以 --profile 运行），先于看板的检查分发
+    if (argv[0] === 'patrol') {
+      print({ ok: true, data: await runPatrol(argv.slice(1), env) });
+      return 0;
+    }
     const { command, positionals, flags } = parseArgs(argv);
     if (!command || command === 'help' || flags.help !== undefined) {
       process.stdout.write(USAGE + '\n');
