@@ -410,11 +410,11 @@ flowchart TD
 | `muxboard patrol add <chat_id> [--title <标题>]` | 登记一个群，已登记时返回现有行 |
 | `muxboard patrol show [--attention]` | 列出各群的精简信息 |
 | `muxboard patrol begin` | 核对身份，选出本轮要处理的群 |
-| `muxboard patrol messages <chat_id> [--after <毫秒>] [--page-token T]` | 读一批压缩后的消息，`--after` 缺省时取"最后更新时间" |
-| `muxboard patrol update <chat_id> [--title] [--goal] [--progress] [--attention] [--cursor <毫秒>]` | 写表（只有主 agent 调用） |
+| `muxboard patrol messages <chat_id> [--after <毫秒>] [--page-token T]` | 读一批压缩后的消息，`--after` 缺省时取"最后更新时间"；`page_token` 由 CLI 生成（形如 `after:<毫秒>`），与 `--after <last_create_time>` 等价 |
+| `muxboard patrol update <chat_id> [--title] [--goal] [--progress] [--attention [--reason <原因>]] [--cursor <毫秒>]` | 写表（只有主 agent 调用）。`--attention` 是开关不带值，原因由 CLI 写成进展末尾的 `【需人工关注】原因`；`--cursor` 为空或不传时不更新游标；报 `goal_already_set` 时整次不写 |
 | `muxboard patrol push <chat_id> --bot <app_id> --text <内容>` | 检查规则后 @ 目标 bot 推进 |
-| `muxboard patrol escalate <chat_id> --key <事项标识> --text <内容>` | 群里 @ owner 提醒，同一标识 7 天内只发一次 |
-| `muxboard patrol report --text <内容>` | 单聊给 owner 发汇总 |
+| `muxboard patrol escalate <chat_id> --kind decision\|ask_goal\|no_response [--key <事项标识>] --text <内容>` | 群里 @ owner 提醒，同一标识 7 天内只发一次。标记、@ owner、`#标识` 由 CLI 加；`decision` 必须给 `--key`，`ask_goal` 固定 `明确目标`，`no_response` 缺省 `推进无回应-<上次推进对象名>` |
+| `muxboard patrol report --text <内容>` | 单聊给 owner 发汇总，免打扰时段返回 `dnd_deferred` 不发 |
 
 subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看板一致：成功时 `{"ok": true, "data": {...}}`，退出码 0；失败时 `{"ok": false, "error": {"code", "message"}}`，退出码 1。
 
@@ -431,7 +431,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
 | `invalid_args` | 参数不对，包括时间往前改 | 修正后重试一次 |
 | `goal_already_set` | 目标已经有了 | 不再写目标 |
 | `push_no_new_activity` / `push_too_soon` / `push_limit_reached` | 推进被规则拦下 | 记入结果，不重试 |
-| `push_awaiting_reply` | 上次推的对象还没回应 | 转去提醒 owner |
+| `push_awaiting_reply` | 上次推的对象还没回应 | 距上次推进超过 60 分钟时提醒 owner（`--kind no_response`），否则本轮不动 |
 | `needs_attention` | 已勾选需人工关注 | 记入结果，不重试 |
 | `invalid_target` / `bot_unresolved` | 对象是自己或不在群里 | 记入结果 |
 | `already_escalated` | 这件事已提醒过 | 不算失败 |
@@ -502,6 +502,7 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
         "cursor_at": null,
         "last_msg_at": 1764400000000,
         "board_task": "",
+        "bots": [{ "app_id": "cli_xxx", "name": "Beta" }],
         "push": { "today_count": 0, "awaiting_reply": null },
         "ask_goal": false
       }
@@ -514,6 +515,8 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
 
 - `push.awaiting_reply` 不为空时，表示上次推的对象之后还没在群里说过话，值是 `{"app_id", "name", "at"}`。
 - `ask_goal` 为真时，表示这个群该问 owner 目标了。
+- `bots` 是群内除助理外的 bot，subagent 按名字取 `app_id` 调 `push`。
+- `skipped[].reason` 取值：`no_work_chat`、`not_member`、`thread_mode`、`no_new_messages`、`round_limit`、`error`（`error` 时带 `message`）。
 
 `messages` 的输出：
 
@@ -533,12 +536,12 @@ subagent 只调用 `messages`、`push`、`escalate`。输出格式和任务看�
     ],
     "last_create_time": 1764400000000,
     "has_more": true,
-    "page_token": "xxx"
+    "page_token": "after:1764400000000"
   }
 }
 ```
 
-压缩规则：文本和富文本取纯文字；卡片只取标题和文字；图片和文件显示成 `[图片]`、`[文件 名称]`；撤回的消息跳过；连续的系统消息合并成一条（如 `[系统] 3 人入群`）；单条超过 2000 字时保留开头和结尾；发送人标成 `user`、`bot`、`owner` 或 `self`（助理自己）。
+压缩规则：文本和富文本取纯文字；卡片只取标题和文字；图片和文件显示成 `[图片]`、`[文件 名称]`；撤回的消息跳过；连续的系统消息合并成一条（如 `[系统] 3 人入群`）；单条超过 2000 字时保留开头和结尾；发送人标成 `user`、`bot`、`owner`、`self`（助理自己）或 `system`。
 
 subagent 交回的结果：
 
@@ -559,6 +562,7 @@ subagent 交回的结果：
 - `result` 取值：`pushed`、`escalated`、`updated`、`no_change`、`error`。
 - `goal`、`title` 只在本轮找到目标时出现。
 - 出错时返回 `error` 和错误码，不带 `cursor`，主 agent 不写这个群。
+- 没读到新消息时 `cursor` 为 `null`，主 agent 写表时不带 `--cursor`。
 
 ### E. lark-cli 调用
 
