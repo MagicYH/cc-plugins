@@ -18,13 +18,15 @@
 
 巡检表是独立的多维表格，配置在 `~/.config/muxboard/patrol.json`，和任务看板互不影响。
 
-**尚未实测**：读取群消息、按 open_id 给 owner 发单聊消息的 lark-cli 命令，以及 botmux 会话里 Agent 工具是否可用。第 6.4 节给出的是候选写法，实现前要先实测（见第 9 节）。
+**助理 bot 身份**：巡检固定由配置里的 `assistant_app_id` 这个 bot 执行，每轮开始先校验 lark-cli 当前身份（第 7.2 节）。
+
+**lark-cli 命令**：读消息、发单聊等命令已用 lark-cli 1.0.100 的 `--help`、`--dry-run` 和源码确认（第 6.4 节）；需要真实凭证才能确认的几点列在第 9 节。
 
 ## 1. 范围
 
 ### 目标
 
-- 定时巡检，触发方式和执行逻辑解耦。botmux 定时、手动发消息、`claude -p` 都能触发同一轮巡检。
+- 定时巡检，触发方式和执行逻辑解耦。botmux 不会主动推送群消息，所以靠 botmux 定时唤醒；手动发同样的消息也能触发同一轮巡检。
 - 每个登记的工作群一行，记录工作目标、工作进展、状态、待决策事项、是否需人工关注、最近一次推进。
 - 群建好但任务还没分配时，不写目标，等人给出明确目标后再写；登记 3 天仍没有目标时问 owner 一次。
 - 在规则允许的范围内主动推进，需要人决策的事项提醒到人。
@@ -177,7 +179,7 @@ botmux 定时由用户自行配置。约定如下：
 | 首次引导 | 权限检查、建表或绑表、授权、写配置 | 把结果和使用说明回复给用户 | — |
 | 登记 | `add` 写入一行 | 按 owner 的要求执行 `add` | — |
 | 选群 | 读表、开关和成员检查、7 天筛选、标记闲置、关联任务、排序截断 | 拿到群列表 | — |
-| 分派 | （备选）`dispatch` 为每群起 `claude -p` | 每群启动一个 subagent，控制并发 | — |
+| 分派 | — | 每群启动一个 subagent（Claude Code 自身机制），控制并发 | — |
 | 读消息 | 分批拉取、压缩、按游标增量 | — | 决定读几批 |
 | 目标 | 只写一次、改目标状态和来源、推进目标游标 | — | 判断目标是否明确，提炼标题和目标 |
 | 进展 | 写入、推进游标、写巡检时间 | — | 滚动总结，判断状态 |
@@ -190,7 +192,7 @@ botmux 定时由用户自行配置。约定如下：
 
 | 命令 | 作用 |
 | --- | --- |
-| `muxboard patrol init [--bind <表格链接或 base token> --table <table_id>]` | 首次引导：检查权限，新建或绑定巡检表，写配置 |
+| `muxboard patrol init [--assistant <app_id>] [--bind <表格链接或 base token> --table <table_id>]` | 首次引导：选定助理 bot，检查权限，新建或绑定巡检表，写配置 |
 | `muxboard patrol add <chat_id> [--title <标题>]` | 登记一个群；已登记时返回现有行 |
 | `muxboard patrol show [--status <状态>] [--attention]` | 列出表内各群的精简状态，供 owner 在单聊里查询 |
 | `muxboard patrol begin` | 拿轮次锁，选出本轮要处理的群 |
@@ -198,7 +200,6 @@ botmux 定时由用户自行配置。约定如下：
 | `muxboard patrol update <chat_id> --run <run_id> [...]` | 写目标、进展、状态、待决策事项，推进游标 |
 | `muxboard patrol push <chat_id> --run <run_id> --bot <app_id> --text <内容>` | 校验规则后 @ 目标 bot 发推进消息 |
 | `muxboard patrol escalate <chat_id> --run <run_id> --key <事项标识> --text <内容>` | 在群里 @ owner 提醒决策，同一标识只发一次 |
-| `muxboard patrol dispatch --run <run_id> [--concurrency N]` | 备选：Agent 工具不可用时，为每群起一个 `claude -p` 进程 |
 | `muxboard patrol end --run <run_id>` | 释放锁，返回本轮及延后未发的统计 |
 | `muxboard patrol report --run <run_id> --text <内容>` | 给 owner 发单聊汇总；免打扰时段返回 `dnd_deferred` |
 
@@ -212,6 +213,7 @@ botmux 定时由用户自行配置。约定如下：
 | `patrol_config_incomplete` | 表缺字段或字段类型冲突 | 把 `message` 原样转给用户 |
 | `permission_missing` | 缺少 lark-cli 权限 | 把缺少的权限转给用户 |
 | `not_in_botmux` | 缺少 botmux 环境变量 | 提示在 botmux 会话里执行 |
+| `assistant_mismatch` | lark-cli 当前身份不是配置里的助理 bot | 提示在助理 bot 的会话里执行，本轮结束 |
 | `patrol_running` | 上一轮还没结束 | 直接结束本轮 |
 | `run_mismatch` | `--run` 和锁不一致 | 停止处理该群 |
 | `not_registered` | 群不在巡检表里 | 跳过 |
@@ -235,24 +237,25 @@ subagent：messages(goal)    ──► [目标待明确] 判断目标 ──► 
 
 ### 4.1 `begin`：选群
 
-1. **拿锁**：拿锁失败返回 `patrol_running`，技能直接结束本轮（见第 4.6 节）。
-2. **读表**：一次读出巡检表全部记录（分页读完），只处理表里的群。
+1. **校验身份**：按第 7.2 节比对 lark-cli 当前身份和 `assistant_app_id`，不一致返回 `assistant_mismatch`，不拿锁。
+2. **拿锁**：拿锁失败返回 `patrol_running`，技能直接结束本轮（见第 4.6 节）。
+3. **读表**：一次读出巡检表全部记录（分页读完），只处理表里的群。
    - 不用过滤条件查询，因为群组字段的过滤写法没有实测过；表的规模在几百行以内，全量读取可以接受。
    - "工作群"为空的行跳过；巡检开关为"暂停"的行跳过。
    - 首次见到的行：补 `registered_at`；任务标题为空时补成群名；目标状态为空时设为待明确，状态为空时设为进行中。
    - 按第 2 节的规则检查 owner 是否手工改过目标。
-3. **检查群**：对每个群执行 `im chats get`。
+4. **检查群**：对每个群执行 `im chats get`。
    - 巡检 bot 不在群里（调用失败）：勾选需人工关注，原因"巡检 bot 不在群里"，跳过。
    - 单聊和话题模式群：跳过，记入 `skipped`。
    - 群描述里有 `muxboard task=rec...`：关联任务为空时写入任务 ID。
-4. **取最后消息时间**：对每个群查最后一条消息的时间。消息列表按时间倒序取 1 条，读取范围从 `now - scan_days` 开始。
-5. **标记闲置**：7 天内没有消息、状态不是"闲置"的行，改为"闲置"，并记 `idled_after = last_msg_at`。
+5. **取最后消息时间**：对每个群查最后一条消息的时间。消息列表按时间倒序取 1 条，读取范围从 `now - scan_days` 开始。
+6. **标记闲置**：7 天内没有消息、状态不是"闲置"的行，改为"闲置"，并记 `idled_after = last_msg_at`。
    - 状态不是闲置、但 `last_msg_at` 仍等于 `idled_after`，说明 owner 改回过：不再重复标闲置，等群里出现新消息后重新计算。
-6. **筛选待处理的群**：
+7. **筛选待处理的群**：
    - 最后消息时间晚于 `state.cursor` 的群，进入待处理列表。
    - 目标待明确、登记已满 `goal_ask_days`（默认 3 天）且没问过 owner 的群，即使没有新消息也进入待处理列表，用来提醒 owner。
    - 其他群不处理，进展和推进都不动。
-7. **排序截断**：按最后消息时间倒序，最多取 `max_chats_per_round` 个（默认 20）。其余的留到下一轮。
+8. **排序截断**：按最后消息时间倒序，最多取 `max_chats_per_round` 个（默认 20）。其余的留到下一轮。
 
 输出：
 
@@ -397,7 +400,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 **提醒 owner**：
 
-- owner 用 `BOTMUX_OWNER_OPEN_ID`。它属于巡检 bot 的应用，由巡检 bot 发消息时可以直接 @。
+- owner 用 `BOTMUX_OWNER_OPEN_ID`。open_id 按应用区分，它必须是助理 bot 应用下的 open_id 才能直接 @ 和发单聊（待确认，见第 9 节）。
 - 消息格式是 `<at user_id="ou_owner">名称</at> 【需要决策】<事项>`，下面附选项或者背景。问目标时用 `【请明确目标】`。
 - 同一个 `--key` 在 30 天内只发一次，重复时返回 `already_escalated`，不算失败。
 - 免打扰时段返回 `dnd_deferred`，不记入已提醒，下一轮非免打扰时段重新提醒。
@@ -443,7 +446,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 **subagent**：按第 4.2～4.5 节处理一个群，所有读写都通过 CLI，最后只返回一行结果。出错时也要返回 `error` 和错误码，不能让主 agent 等不到结果。
 
-**备选**：botmux 会话里 Agent 工具不可用时，主 agent 改为执行 `dispatch`。CLI 为每个群起一个 `claude -p` 进程（同样受 `concurrency` 限制），提示词同上，进程输出的最后一行即结果。隔离效果相同，但每个进程要重新加载插件，开销更大。
+subagent 的所有 lark-cli 调用同样经 `muxboard patrol` 发出，继承第 7.2 节的身份校验，不单独传身份参数。
 
 **汇总**：技能用 `report` 发到巡检 bot 和 owner 的单聊，内容是：
 
@@ -466,6 +469,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
   "table_id": "tblXxx",
   "fields": { "title": "fldA", "work_chat": "fldB", "...": "..." },
   "url": "https://.../base/Xxx",
+  "assistant_app_id": "cli_xxx",
   "settings": {
     "scan_days": 7,
     "quiet_minutes": 120,
@@ -483,6 +487,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 }
 ```
 
+- **助理 bot**：`assistant_app_id` 是执行巡检的 bot，约定它在 lark-cli 里的 profile 名就是 app_id（`--profile` 同时接受 profile 名和 app_id，已实测）。
 - **默认值**：`settings` 里缺少的项按上面的默认值处理，人可以直接编辑这个文件调整。
 - **配置不存在**：除 `init` 以外的命令返回 `patrol_not_initialized`。
 - **字段不全**：配置里缺少模板中的字段时，返回 `patrol_config_incomplete`，并列出缺少的字段。
@@ -492,19 +497,20 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 用户在巡检 bot 的任意 botmux 会话里说"初始化巡检"，技能就执行 `init`。流程如下，可以重复执行：
 
 1. **环境检查**：缺少 `BOTMUX_LARK_APP_ID` 时返回 `not_in_botmux`。`init` 不要求在普通群里执行，单聊也可以。
-2. **权限检查**：用轻量调用探测权限：
+2. **选定助理 bot**：用只读的 `lark-cli profile list` 列出本机 profile（`name`、`appId`），默认选当前会话的 `BOTMUX_LARK_APP_ID`，由用户确认或用 `--assistant <app_id>` 指定；所选 bot 与当前会话 bot 不同时返回 `assistant_mismatch`，提示到那个 bot 的会话里初始化。不执行 `profile use` 等改全局默认的命令。
+3. **权限检查**：用轻量调用探测权限：
    - 读表格（多维表格权限）
-   - 读群消息（读取群内全部消息的权限，见第 7 节）：表里已有群时，读其中一个群的最近一条消息；还没有群时跳过，留到第一次 `begin` 再检查。
+   - 读群消息（`im:message.group_msg`，见第 7.2 节）：表里已有群时，读其中一个群的最近一条消息；还没有群时跳过，留到第一次 `begin` 再检查。
 
    缺少权限时返回 `permission_missing`，`message` 里列出缺少的权限，以及在开发者后台申请的位置。
-3. **配置已存在**：校验字段是否齐全，然后返回现有表格的链接，不新建表。
-4. **用 `--bind` 绑定已有表**：
+4. **配置已存在**：校验字段是否齐全，然后返回现有表格的链接，不新建表。
+5. **用 `--bind` 绑定已有表**：
    - 用 `+field-list` 读出表的字段，按字段名对上模板。
    - 模板里有、表里没有的字段，用 `+field-create` 补建。
    - 字段名相同但类型不对时，返回 `patrol_config_incomplete`，并列出冲突的字段，不改用户的表。
-5. **新建表**：按模板执行 `+base-create`，再用 `+field-list` 读回字段 ID，用 `+base-get` 读取链接。
-6. **授权**：给 `BOTMUX_OWNER_OPEN_ID` 加管理权限（`drive +member-add --perm full_access`）。
-7. **写配置**：把配置写入文件，`settings` 用默认值。
+6. **新建表**：按模板执行 `+base-create`，再用 `+field-list` 读回字段 ID，用 `+base-get` 读取链接。
+7. **授权**：给 `BOTMUX_OWNER_OPEN_ID` 加管理权限（`drive +member-add --perm full_access`）。
+8. **写配置**：把配置写入文件，含 `assistant_app_id`，`settings` 用默认值。
 
 输出：
 
@@ -533,9 +539,9 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 | 依赖 | 来源 | 用途 |
 | --- | --- | --- |
-| `BOTMUX_LARK_APP_ID` | botmux 注入 | 巡检 bot 的 app_id，用来排除自己、指定 `--profile` |
+| `BOTMUX_LARK_APP_ID` | botmux 注入 | 当前会话 bot 的 app_id，必须等于 `assistant_app_id`（第 7.2 节） |
 | `BOTMUX_OWNER_OPEN_ID` | botmux 注入 | 授权表格、提醒决策时 @ 的人、单聊汇总的对象 |
-| `lark-cli` | 本机已安装 | 统一使用 `--as bot`，`--profile` 的规则和 `lib/lark.js` 一致 |
+| `lark-cli` | 本机已安装（实测版本 1.0.100） | 统一使用 `--as bot`，身份规则见第 7.2 节 |
 | 巡检配置 | `~/.config/muxboard/patrol.json`，`MUXBOARD_PATROL_CONFIG` 可覆盖 | 见第 5.1 节 |
 | 表结构模板 | 插件自带的 `config/patrol.json` | 见第 2 节 |
 
@@ -546,7 +552,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | 路径 | 内容 |
 | --- | --- |
 | `lib/cli.js` | 增加 `patrol` 分发。这是唯一一处改动的现有文件 |
-| `lib/commands/patrol/{init,add,show,begin,messages,update,push,escalate,dispatch,end,report}.js` | 11 个子命令，每个导出 `run(args, ctx)` |
+| `lib/commands/patrol/{init,add,show,begin,messages,update,push,escalate,end,report}.js` | 10 个子命令，每个导出 `run(args, ctx)` |
 | `lib/patrol/config.js` | 配置路径、读写、默认值合并、字段校验 |
 | `lib/patrol/table.js` | 巡检表读写：`listAll`、`create`、`update`，以及巡检状态 JSON 的读写 |
 | `lib/patrol/messages.js` | 拉取消息、按游标分批、压缩 |
@@ -599,12 +605,22 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 | --- | --- | --- |
 | 读写表格 | `base +record-list --format json --limit 200`、`+record-upsert`、`+field-list`、`+field-create`、`+base-create`、`+base-get` | 任务看板已实测 |
 | 授权 | `drive +member-add --perm full_access` | 已实测 |
-| 群信息 | `im chats get --chat-id`，用于判断群模式、取群名和群描述 | 已实测；巡检 bot 不在群里时的报错形式**待实测** |
+| 群信息 | `im chats get --chat-id`，用于判断群模式、取群名和群描述，以及确认巡检 bot 在群里 | 已实测；bot 不在群里时的报错形式**待实测** |
+| 列 bot 所在群 | `im +chat-list --as bot`（备用，例如登记时核对） | --help 确认 |
 | 群成员 | `im +chat-members-list --chat-id --page-all` | 已实测 |
 | 发群消息 | `im +messages-send --chat-id --text` | 已实测 |
-| 给 owner 发单聊 | 候选：`im +messages-send --user-id <open_id> --text`，或 `im messages create --receive-id-type open_id` | **待实测** |
-| 读历史消息 | 候选：`im messages list --container-id-type chat --container-id <chat_id> --start-time <秒> --sort-type ByCreateTimeAsc --page-size 50 [--page-token]`（对应 OpenAPI `GET /im/v1/messages`）；也可能有 `im +messages-list` 一类的快捷命令 | **待实测** |
+| 给 owner 发单聊 | `im +messages-send --as bot --user-id <open_id> --text`（或 `--markdown`），对应 `POST /im/v1/messages?receive_id_type=open_id` | --dry-run 确认 |
+| 读历史消息 | `lark-cli api GET /open-apis/im/v1/messages --as bot --params '{"container_id_type":"chat","container_id":"oc_x","start_time":"<秒>","end_time":"<秒>","sort_type":"ByCreateTimeAsc","page_size":50,"page_token":"T"}'` | --dry-run 确认 |
+| 话题回复 | `im +threads-messages-list --as bot --thread omt_x --order asc --page-size 50`，不支持时间过滤 | --help 确认 |
+| 身份校验 | `lark-cli whoami --as bot [--profile <app_id>]`，读 `appId` | 已实测（不校验凭证真假） |
 | 日期字段、复选框的类型名和写入格式 | 候选：`datetime` 写毫秒时间戳，`checkbox` 写 `true`/`false` | **待实测** |
+
+来源：lark-cli 1.0.100 的 `--help`、`--dry-run` 和源码。几点说明：
+
+- **为什么读消息不用 `im +chat-messages-list`**：这个快捷命令把 `create_time` 格式化成本地时间、只精确到分钟，`content` 也是转换后的文本，不适合做游标。它只适合人工查看。原始 API 返回毫秒时间戳和原始 `body.content`，由 CLI 自己压缩。
+- **话题回复**：`+chat-messages-list` 只取话题根消息，每个话题最多展开 50 条回复；需要完整回复时用 `+threads-messages-list`。第一版跳过话题模式群，普通群里的话题回复按需补读。
+- **发送人类型**：`sender.sender_type` 为 `app` 或 `bot` 视为 bot（`id` 是 `cli_` 开头的 app_id），`user` 是人，`system` 是系统消息。
+- **权限 scope**：`im:message.group_msg`（读取群内全部消息）、`im:message.p2p_msg:readonly`、`im:message:send_as_bot`、`im:chat:read`，以及多维表格和云文档权限。调用时加 `--no-reactions`，省掉表情回复的额外请求和权限。
 
 实测要确认：命令名和参数，返回结构，消息时间的精度，以及开始时间是否包含边界（游标去重按消息 ID 做）。
 
@@ -629,9 +645,14 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 - **巡检 bot**：建议用一个专用 bot，不兼任工作 bot。原因有三点：
   - 它要进入所有被巡检的群。
-  - 它需要"读取群内全部消息"这类敏感权限。
+  - 它需要"读取群内全部消息"（`im:message.group_msg`）这类敏感权限。
   - 兼任工作 bot 时，它推进的对象可能是自己。
 - **身份**：统一使用 `--as bot`，理由和任务看板第 7.3 节相同。被定时唤醒时没有真人用户。
+- **固定为助理 bot**：所有调用都以配置里的 `assistant_app_id` 执行。
+  - **botmux 内**（有 `BOTMUX_LARK_TOOL_BINDING`）：托管入口已绑定当前会话 bot，要求 `BOTMUX_LARK_APP_ID === assistant_app_id`，否则返回 `assistant_mismatch`；不加 `--profile`，和 `lib/lark.js` 现有做法一致。
+  - **botmux 外**：每次调用都带 `--as bot --profile <assistant_app_id>`。不设 `LARKSUITE_CLI_PROFILE`，不执行 `profile use`、`config init` 等改全局默认的命令。
+  - **每轮校验**：`begin` 先执行 `lark-cli whoami --as bot [--profile <assistant_app_id>]`，`appId` 与配置不一致就返回 `assistant_mismatch`。原因是实测中，进程环境里同时有 `LARKSUITE_CLI_APP_ID` 和 secret（或 token）时，`--profile` 会被静默忽略，只看传参不可靠。
+  - subagent 经 `muxboard patrol` 调用，继承同一套校验。
 - **权限**（申请项以实测为准）：
   - 读取群信息
   - 读取群消息，包括没有 @ 巡检 bot 的消息
@@ -675,7 +696,7 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
   - 过期锁被接管
   - `run_mismatch`
   - 运行日志汇总统计
-- **`dispatch`**：并发上限、取进程最后一行作为结果、进程失败时返回 `error`。
+- **身份**：botmux 内外的传参、`whoami` 返回的 `appId` 不一致时返回 `assistant_mismatch`。
 - **`show`**：过滤条件。
 - **配置**：
   - 新建表
@@ -710,11 +731,11 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 ### 8.3 实施步骤
 
-1. 实测第 6.4 节标为待实测的命令，以及 botmux 会话里 Agent 工具是否可用，结果写回本文档。
+1. 用真实凭证实测第 9 节列出的待确认项，结果写回本文档。
 2. 实现配置、`init`、`add`、`show`，用真实环境建一张巡检表。
 3. 实现 `begin`、`messages`、`update`、`end` 和锁，补单元测试。
 4. 实现 `push`、`escalate`、`report` 和规则校验，补单元测试。
-5. 编写 `patrol` 技能和 `worker.md`；Agent 工具不可用时再实现 `dispatch`。跑端到端测试。
+5. 编写 `patrol` 技能和 `worker.md`，跑端到端测试。
 6. 接入 botmux 定时，在 2～3 个真实群里试运行一周，再根据效果调整阈值和判断标准。
 7. 两处的版本号（`plugin.json` 和 `package.json`）都升到 0.3.0，在 README 里补充巡检的说明。
 
@@ -722,8 +743,11 @@ CLI 在 `push` 里强制执行下面这些规则。不满足时拒绝发送，�
 
 | # | 问题 | 影响 | 建议 |
 | --- | --- | --- | --- |
-| 1 | 给巡检 bot 开通"读取群内全部消息"权限后，botmux 会不会把每条群消息都当成唤醒 | 可能在每个群里给巡检 bot 拉起会话，消耗巨大 | 实测确认 botmux 只在 @ 时唤醒；不能确认的话，先用专用 bot 小范围试用 |
-| 2 | 读消息、给 owner 发单聊、日期和复选框字段的 lark-cli 命令（第 6.4 节） | 阻塞实现 | 实施第 1 步先实测 |
-| 3 | botmux 会话里 Agent 工具是否可用 | 决定用 subagent 还是 `dispatch` | 实施第 1 步先实测；不可用时走 `dispatch` |
-| 4 | 群成员是否知道巡检 bot 会读取全部群消息 | 合规和信任 | 拉巡检 bot 入群时，在群里发一条说明 |
-| 5 | 巡检模型的判断出错，例如把高危操作误判成可以推进 | 可能误推进 | 推进消息里固定带上"高危操作先等人确认"的提醒；被推进的 bot 自己也有权限确认机制 |
+| 1 | botmux 托管入口如何绑定身份：注入 `LARKSUITE_CLI_APP_ID` 等环境变量，还是设 profile；对 `--profile` 是忽略、报错还是放行 | 决定 botmux 内的身份校验写法 | 实施第 1 步实测；`whoami` 校验兜底 |
+| 2 | `lark-cli api` 和 `whoami` 的输出包装（`ok`/`data`，还是透传 `code`/`msg`/`data`）能否直接套用 `lib/lark.js` 的解析 | 影响 lark 调用层 | 实测后按需在 `lib/lark.js` 外加适配 |
+| 3 | bot 读历史是否只能读入群之后的消息，时间跨度有没有上限 | 影响目标提炼能否读到建群初期的消息 | 实测；读不到时标需人工关注，请 owner 补充目标 |
+| 4 | `im:message.group_msg` 与 `group_at_msg` 等 scope 的确切语义（官方文档无法访问） | 权限申请 | 对照开发者后台确认 |
+| 5 | 日期、复选框字段的类型名和写入格式 | 阻塞建表 | 实施第 1 步实测 |
+| 6 | `BOTMUX_OWNER_OPEN_ID` 是否为助理 bot 应用下的 open_id | 决定 @ owner 和单聊能否成功 | 实测；不是时在配置里另存 owner 在助理应用下的 open_id |
+| 7 | 群成员是否知道巡检 bot 会读取全部群消息 | 合规和信任 | 拉巡检 bot 入群时，在群里发一条说明 |
+| 8 | 巡检模型的判断出错，例如把高危操作误判成可以推进 | 可能误推进 | 推进消息里固定带上"高危操作先等人确认"的提醒；被推进的 bot 自己也有权限确认机制 |
