@@ -68,3 +68,12 @@ cc-plugins/
 4. 看板配置
    - 配置文件默认为 `~/.config/muxboard/board.json`，可用 `MUXBOARD_CONFIG` 指定其他路径。
    - 首次在普通群（非单聊、非话题群）执行 `muxboard init` 时，若配置不存在，会按插件自带模板新建多维表格，给会话发起人授权并写入配置；其他命令在配置缺失时报 `board_not_initialized`。
+
+### 工作群巡检（patrol 技能）
+
+助理 bot 定时巡检 owner 登记在巡检表里的工作群：提炼各群目标、总结进展写入多维表格，按规则推进（@ 群里负责的 bot）或提醒 owner，最后在单聊里给 owner 发汇总。设计见 [docs/patrol-design.md](docs/patrol-design.md)。
+
+- 配置文件默认为 `~/.config/muxboard/patrol.json`，可用 `MUXBOARD_PATROL_CONFIG` 指定其他路径。
+- 首次使用：在助理 bot 的 botmux 会话里执行 `muxboard patrol init`，建表（或用 `--bind` 绑定已有的表）并写入配置。
+- 登记群：`muxboard patrol add <chat_id>`，并把助理 bot 拉进该群。
+- 定时：在 botmux 里配置定时任务，向助理和 owner 的单聊发送"执行工作群巡检"，建议每 1～2 小时一次。手动发送同样的消息也能触发。
