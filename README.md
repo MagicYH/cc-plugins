@@ -77,3 +77,7 @@ cc-plugins/
 - 首次使用：在助理 bot 的 botmux 会话里执行 `muxboard patrol init`，建表（或用 `--bind` 绑定已有的表）并写入配置。
 - 登记群：`muxboard patrol add <chat_id>`，并把助理 bot 拉进该群。
 - 定时：在 botmux 里配置定时任务，向助理和 owner 的单聊发送"执行工作群巡检"，建议每 1～2 小时一次。手动发送同样的消息也能触发。
+
+### 建群并登记巡检（new-group 技能）
+
+在助理 bot 的会话里让它"拉个群，把 X、Y 拉进来"：助理用 `botmux create-group` 建群（owner、助理和指定 bot 都在群里），再用 `muxboard patrol add` 登记到巡检表。
