@@ -10,7 +10,7 @@
     {
       "name": "botmux-extend",
       "source": "./plugins/botmux-extend",
-      "description": "botmux 多 bot 协作任务看板：muxboard 命令行工具、task-board 技能和 patrol（工作群巡检）技能"
+      "description": "botmux 多 bot 协作任务看板：muxboard 命令行工具、task-board 技能和 patrol（工作群巡检）、new-group（建群并登记巡检）技能"
     }
   ]
 }
