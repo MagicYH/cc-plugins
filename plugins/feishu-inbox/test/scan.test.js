@@ -102,3 +102,15 @@ test('latestAfter 用秒级 start_time、倒序取 1 条，并按毫秒判断是
   assert.deepEqual(p, { container_id_type: 'chat', container_id: 'oc_1', sort_type: 'ByCreateTimeDesc', page_size: 1, start_time: '1700000000' });
   assert.deepEqual(lark.calls[0].slice(0, 3), ['api', 'GET', '/open-apis/im/v1/messages']);
 });
+
+test('外部群默认跳过、不探测；includeExternal 为 true 时才探测', async () => {
+  const chats = [chat('a'), { ...chat('x'), external: true }];
+  const d1 = deps({ first: { chats } }, { a: 1, x: 1 });
+  const r1 = await scanChats(d1, base);
+  assert.deepEqual(r1.candidates.map((c) => c.chat_id), ['a']);
+  assert.deepEqual(r1.skipped, ['x']);
+  assert.deepEqual(d1.probes.map((p) => p[0]), ['a']);
+  const d2 = deps({ first: { chats } }, { a: 1, x: 1 });
+  const r2 = await scanChats(d2, { ...base, includeExternal: true });
+  assert.deepEqual(r2.candidates.map((c) => c.chat_id), ['a', 'x']);
+});

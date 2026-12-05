@@ -1,4 +1,5 @@
-// scan [--max-chats N] [--miss-limit K] [--lookback-days D] [--exclude-muted]：找出有新消息的群。只读，不写表。
+// scan [--max-chats N] [--miss-limit K] [--lookback-days D] [--exclude-muted] [--include-external]：
+// 找出有新消息的群。只读，不写表。外部群默认跳过。
 
 import { intFlag } from '../args.js';
 import { scanChats, listChatPage, profilesByChat } from '../scan.js';
@@ -17,7 +18,7 @@ export async function run(ctx, positionals, flags) {
       listPage: (token) => listChatPage(ctx.run, token, { excludeMuted: flags['exclude-muted'] === 'true' }),
       probe: (chatId, since) => latestAfter(ctx.run, chatId, since),
     },
-    { ...opts, profiles, now: ctx.now() },
+    { ...opts, profiles, now: ctx.now(), includeExternal: flags['include-external'] === 'true' },
   );
   return { ...result, settings: opts };
 }

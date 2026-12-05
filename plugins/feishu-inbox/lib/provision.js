@@ -7,7 +7,8 @@
 // - 查表：`base +table-list --base-token B` → data.tables = [{id, name}]。
 // - 查字段：`base +field-list --base-token B --table-id T` → data.fields = [{id, name, type}]。
 // - 补字段：`base +field-create --base-token B --table-id T --json '<字段数组>'`。
-// - 链接：`base +base-get --base-token B` → data.base.url。
+// - 链接：新建时取 +base-create 返回的 data.base.url；绑定时取 --bind 传入的链接。不调用 `+base-get`，
+//   它要求额外的 base:app:read 权限。
 
 import { InboxError, ErrorCode } from './errors.js';
 import { TABLE_KEYS } from './config.js';
@@ -85,25 +86,27 @@ export async function ensureTables(run, baseToken, template) {
 }
 
 /**
- * 新建（bindTo 为空）或绑定多维表格。
+ * 新建（bindTo 为空，名称默认取模板的 base_name）或绑定多维表格。
  * @returns {Promise<{base_token: string, url: string|null, tables: object}>}
  */
-export async function provision(run, template, { bindTo } = {}) {
+export async function provision(run, template, { bindTo, name } = {}) {
   let baseToken;
+  let url = null;
   if (bindTo) {
     baseToken = parseBaseToken(bindTo);
+    if (/^https?:\/\//.test(bindTo)) url = bindTo;
   } else {
     const first = template.tables[TABLE_KEYS[0]];
     const created = await run([
-      'base', '+base-create', '--name', template.base_name, '--time-zone', 'Asia/Shanghai',
+      'base', '+base-create', '--name', name || template.base_name, '--time-zone', 'Asia/Shanghai',
       '--table-name', first.name, '--fields', JSON.stringify(Object.values(first.fields)),
     ]);
     baseToken = created?.base?.base_token ?? created?.base?.app_token ?? created?.base_token ?? null;
+    url = created?.base?.url ?? null;
     if (!baseToken) {
       throw new InboxError(ErrorCode.LARK_ERROR, `新建多维表格后取不到 base_token：${JSON.stringify(created)}`);
     }
   }
   const tables = await ensureTables(run, baseToken, template);
-  const info = await run(['base', '+base-get', '--base-token', baseToken]);
-  return { base_token: baseToken, url: info?.base?.url ?? null, tables };
+  return { base_token: baseToken, url, tables };
 }

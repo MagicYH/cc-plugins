@@ -10,11 +10,22 @@ test('pickAfter 丢掉不晚于水位线（毫秒）的消息', () => {
   assert.equal(full, false);
 });
 
-test('pickAfter 达到上限时截断，但不在同一毫秒的消息中间截断', () => {
-  const items = [rawMessage('m1', 10), rawMessage('m2', 20), rawMessage('m3', 20), rawMessage('m4', 30)];
+test('pickAfter 达到上限时截断，但不在同一秒的消息中间截断', () => {
+  const items = [rawMessage('m1', 1010), rawMessage('m2', 2020), rawMessage('m3', 2005), rawMessage('m4', 3030)];
   const { picked, full } = pickAfter(items, 0, 2);
   assert.deepEqual(picked.map((i) => i.message_id), ['m1', 'm2', 'm3']);
   assert.equal(full, true);
+});
+
+test('fetchSince 同一秒内毫秒乱序（实测）：整秒读完，水位线取最大时间，输出按时间排序', async () => {
+  const lark = fakeLark(() => ({
+    items: [rawMessage('m1', 1000), rawMessage('m2', 2843), rawMessage('m3', 2842), rawMessage('m4', 3000)],
+    has_more: false,
+  }));
+  const r = await fetchSince(lark.run, 'oc_1', { afterMs: 0, limit: 2 });
+  assert.deepEqual(r.messages.map((m) => m.id), ['m1', 'm3', 'm2']);
+  assert.equal(r.last_create_time, 2843);
+  assert.equal(r.has_more, true);
 });
 
 test('fetchSince 跨页读取、按上限停止，last_create_time 包含撤回消息', async () => {

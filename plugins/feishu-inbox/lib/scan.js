@@ -4,6 +4,7 @@
 //   返回 data = {chats: [{chat_id, name, description, external, chat_app_link, ...}], has_more, page_token}。
 // 群列表不带"最后一条消息时间"，所以按活跃时间倒序逐群探测 1 条消息：
 //   连续 miss_limit 个群没有新消息（越往后越不活跃）或候选达到 max_chats 时停止。
+// 外部群默认跳过（隐私考虑，技术方案第四节），includeExternal 为 true 时才探测。
 
 import { CELL } from './table.js';
 
@@ -33,9 +34,9 @@ export function profilesByChat(rows) {
  * 扫描逻辑本身，依赖注入便于测试。
  * @param {{listPage: (pageToken: string|null) => Promise<{chats: object[], has_more?: boolean, page_token?: string}>,
  *          probe: (chatId: string, sinceMs: number) => Promise<number|null>}} deps
- * @param {{profiles: Map, maxChats: number, missLimit: number, lookbackDays: number, now: number}} opts
+ * @param {{profiles: Map, maxChats: number, missLimit: number, lookbackDays: number, now: number, includeExternal?: boolean}} opts
  */
-export async function scanChats(deps, { profiles, maxChats, missLimit, lookbackDays, now }) {
+export async function scanChats(deps, { profiles, maxChats, missLimit, lookbackDays, now, includeExternal = false }) {
   const candidates = [];
   const skipped = [];
   const errors = [];
@@ -49,7 +50,7 @@ export async function scanChats(deps, { profiles, maxChats, missLimit, lookbackD
     pages++;
     for (const chat of page.chats ?? []) {
       const profile = profiles.get(chat.chat_id);
-      if (profile && !profile.follow) {
+      if ((profile && !profile.follow) || (chat.external && !includeExternal)) {
         skipped.push(chat.chat_id);
         continue;
       }

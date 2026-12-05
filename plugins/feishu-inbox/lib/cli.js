@@ -9,9 +9,9 @@ const COMMANDS = ['init', 'scan', 'messages', 'profile', 'digest', 'todo', 'comm
 const USAGE = `feishu-inbox <命令> [参数]   （所有飞书调用以用户身份执行：lark-cli --as user）
 
 命令：
-  init [--bind <多维表格链接或 token>]                      新建或绑定多维表格「群消息助理」，写入配置
-  scan [--max-chats N] [--miss-limit K] [--lookback-days D] [--exclude-muted]
-                                                            按活跃时间倒序找出有新消息的群
+  init [--bind <多维表格链接或 token>] [--name <名称>]      新建或绑定多维表格（默认名「群消息助理」），写入配置
+  scan [--max-chats N] [--miss-limit K] [--lookback-days D] [--exclude-muted] [--include-external]
+                                                            按活跃时间倒序找出有新消息的群（默认跳过外部群）
   messages <chat_id> [--since-ms MS] [--limit N] [--out 文件]  读水位线之后的消息（时间正序、已压缩）
   profile get <chat_id>                                     读群组档案（旧画像）
   profile save <chat_id> --json <JSON>                      按 chat_id 写入/更新群组档案

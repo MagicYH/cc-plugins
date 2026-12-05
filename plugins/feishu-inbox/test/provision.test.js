@@ -37,7 +37,7 @@ function fakeBase(template) {
     switch (args[1]) {
       case '+base-create':
         addTable(flag(args, '--table-name'), JSON.parse(flag(args, '--fields')));
-        return { base: { base_token: 'bascnNew' }, created: true };
+        return { base: { base_token: 'bascnNew', url: 'https://x.feishu.cn/base/bascnNew' }, created: true };
       case '+table-create':
         addTable(flag(args, '--name'), JSON.parse(flag(args, '--fields')));
         return { table: {} };
@@ -48,8 +48,6 @@ function fakeBase(template) {
       case '+field-create':
         addFields(flag(args, '--table-id'), JSON.parse(flag(args, '--json')));
         return {};
-      case '+base-get':
-        return { base: { url: 'https://x.feishu.cn/base/bascnNew' } };
       default:
         throw new Error(`unexpected ${args.join(' ')}`);
     }
@@ -67,6 +65,7 @@ test('新建：建 base 和 4 张表，返回所有字段 ID', async () => {
   const create = lark.calls.find((c) => c[1] === '+base-create');
   assert.equal(flag(create, '--table-name'), '群组档案');
   assert.equal(flag(create, '--time-zone'), 'Asia/Shanghai');
+  assert.equal(flag(create, '--name'), '群消息助理');
   assert.equal(lark.calls.filter((c) => c[1] === '+table-create').length, 3);
   assert.equal(lark.calls.filter((c) => c[1] === '+field-create').length, 0);
 });
@@ -84,7 +83,22 @@ test('init 写入配置（含 open_id）；已有配置时复用 base、只补�
 
   const second = await runCli(['init'], env, { run: lark.run, authStatus });
   assert.equal(second.out.data.action, 'bound');
+  assert.equal(second.out.data.url, 'https://x.feishu.cn/base/bascnNew');
   assert.equal(lark.calls.filter((c) => c[1] === '+base-create').length, 1);
+});
+
+test('init --name 自定义名称；--bind 传链接时用它作为表格链接', async () => {
+  const template = loadTemplate();
+  const authStatus = async () => ({ identities: { user: { available: true, openId: 'ou_me' } } });
+  const created = fakeBase(template);
+  await runCli(['init', '--name', '群消息助理（测试）'], tempEnv(null), { run: created.run, authStatus });
+  assert.equal(flag(created.calls.find((c) => c[1] === '+base-create'), '--name'), '群消息助理（测试）');
+
+  const bound = fakeBase(template);
+  const { out } = await runCli(['init', '--bind', 'https://x.feishu.cn/base/bascnOld'], tempEnv(null), { run: bound.run, authStatus });
+  assert.equal(out.data.base_token, 'bascnOld');
+  assert.equal(out.data.url, 'https://x.feishu.cn/base/bascnOld');
+  assert.equal(bound.calls.filter((c) => c[1] === '+base-create').length, 0);
 });
 
 test('init 用户未登录时报 auth_required', async () => {

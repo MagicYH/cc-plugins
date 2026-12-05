@@ -5,6 +5,7 @@
 //     "start_time":"<秒>","sort_type":"ByCreateTimeAsc|ByCreateTimeDesc","page_size":50,"page_token":"T"}' --as user
 // 返回 data = {items, has_more, page_token}；items[].create_time 是毫秒字符串（botmux-extend 实测）。
 // 查询参数只能精确到秒，所以按秒取数后再按毫秒丢掉不晚于水位线的消息。
+// 实测接口只按秒排序，同一秒内的毫秒不保证有序：截断只发生在秒的边界，水位线取已选消息的最大时间。
 // 发送人名字用 `im +chat-members-list --chat-id oc_x --page-all` 的 users[].member_id / bots[].app_id 对照。
 
 const API_PATH = '/open-apis/im/v1/messages';
@@ -166,27 +167,31 @@ export async function latestAfter(run, chatId, afterMs) {
   return Number.isFinite(ct) && ct > afterMs ? ct : null;
 }
 
+const second = (ms) => Math.floor(ms / 1000);
+
 /**
- * 纯函数：从按时间正序的原始消息里挑出晚于 afterMs 的，最多 limit 条；不在同一毫秒的消息中间截断。
+ * 纯函数：从按秒正序的原始消息里挑出晚于 afterMs 的，最多 limit 条；不在同一秒的消息中间截断
+ * （同一秒内毫秒可能乱序，从秒中间截断会让水位线越过未读的消息）。
+ * @param {number|null} lastSecond 上一页最后一条已选消息所在的秒
  * @returns {{picked: object[], full: boolean}} full 表示因 limit 截断
  */
-export function pickAfter(items, afterMs, limit, already = 0) {
+export function pickAfter(items, afterMs, limit, already = 0, lastSecond = null) {
   const picked = [];
-  let last = null;
+  let last = lastSecond;
   for (const item of items) {
     const ct = Number(item.create_time);
     if (!(ct > afterMs)) continue;
-    if (already + picked.length >= limit && ct !== last) return { picked, full: true };
+    if (already + picked.length >= limit && second(ct) !== last) return { picked, full: true };
     picked.push(item);
-    last = ct;
+    last = second(ct);
   }
   return { picked, full: false };
 }
 
 /**
- * 读 afterMs（不含）之后的消息，按时间正序，最多 limit 条。
+ * 读 afterMs（不含）之后的消息，按时间正序，最多 limit 条（同一秒的消息总是整秒读完，可能略超 limit）。
  * @returns {Promise<{messages: object[], last_create_time: number|null, has_more: boolean}>}
- *   last_create_time 含被过滤掉的撤回消息，commit 用它推进水位线
+ *   last_create_time 是已读消息（含被过滤掉的撤回消息）的最大时间，commit 用它推进水位线
  */
 export async function fetchSince(run, chatId, { afterMs, limit, names, selfOpenId }) {
   const messages = [];
@@ -198,10 +203,10 @@ export async function fetchSince(run, chatId, { afterMs, limit, names, selfOpenI
   do {
     const page = await fetchPage(run, chatId, { startMs: afterMs, pageToken });
     pages++;
-    const { picked, full } = pickAfter(page.items, afterMs, limit, raw);
+    const { picked, full } = pickAfter(page.items, afterMs, limit, raw, lastCt === null ? null : second(lastCt));
     raw += picked.length;
     for (const item of picked) {
-      lastCt = Number(item.create_time);
+      lastCt = Math.max(lastCt ?? 0, Number(item.create_time));
       const msg = normalizeMessage(item, { names, selfOpenId });
       if (msg) messages.push(msg);
     }
@@ -212,5 +217,6 @@ export async function fetchSince(run, chatId, { afterMs, limit, names, selfOpenI
     pageToken = page.hasMore ? page.pageToken : null;
     more = Boolean(pageToken);
   } while (pageToken && pages < MAX_PAGES);
+  messages.sort((a, b) => a.create_time - b.create_time);
   return { messages, last_create_time: lastCt, has_more: more };
 }
