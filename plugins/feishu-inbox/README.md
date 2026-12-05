@@ -26,7 +26,7 @@
 3. 以用户身份登录，授权以下 scope：
 
    ```bash
-   lark-cli auth login --scope "im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:app:read base:table:read base:table:create base:field:read base:field:create base:field:update base:view:write_only base:record:read base:record:create base:record:update"
+   lark-cli auth login --scope "im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:field:read base:field:create base:field:update base:view:write_only base:record:read base:record:create base:record:update search:docs:read"
    ```
 
    | 用途 | scope |
@@ -34,7 +34,7 @@
    | 列群、读群信息 | `im:chat:read` |
    | 发送人名字 | `im:chat.members:read` |
    | 以用户身份读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user`（敏感权限，可能需管理员审批） |
-   | 建表（仅 init） | `base:app:create`、`base:app:read`、`base:table:read`、`base:table:create`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
+   | 建表（仅 init） | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
    | 读写记录 | `base:record:read`、`base:record:create`、`base:record:update` |
    | 按名称查找已有表格（可选） | `search:docs:read`；没有时 init 跳过这一步并提示 |
 

@@ -15,7 +15,7 @@ description: 一键处理飞书群消息：找出有新消息的群、逐群总�
 2. 以用户身份登录并授权以下 scope（缺哪个就补哪个）：
 
    ```bash
-   lark-cli auth login --scope "im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:app:read base:table:read base:table:create base:field:read base:field:create base:field:update base:view:write_only base:record:read base:record:create base:record:update"
+   lark-cli auth login --scope "im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:field:read base:field:create base:field:update base:view:write_only base:record:read base:record:create base:record:update search:docs:read"
    ```
 
    `im:message.group_msg:get_as_user`（以用户身份读群消息）属于敏感权限，可能需要企业管理员审批。
