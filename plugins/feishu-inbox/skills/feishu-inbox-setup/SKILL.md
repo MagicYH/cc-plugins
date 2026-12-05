@@ -29,7 +29,7 @@ description: 配置飞书群消息助理用的多维表格：已有表格就复�
    ```
 
    表 key：`chats`（群组档案）、`digests`（群摘要）、`todos`（待办）、`runs`（运行日志）；字段 key 见插件的 `config/tables.json`。可以先用 `feishu-inbox inspect <链接> --mapping '<JSON>'` 验证，`missing` 只剩可以补建的列、`conflicts` 和 `unknown` 为空再继续。把映射和「会补建哪些列」列给用户，**得到确认后**再执行下一步。
-5. **绑定**：`feishu-inbox init --bind <链接> --mapping '<JSON>'`。成功后映射写入配置，之后的 `init` 沿用。
+5. **绑定**：`feishu-inbox init --bind <链接> --mapping '<JSON>'`。成功后映射写入配置，之后的 `init` 沿用；要改映射就带新的 `--mapping` 重新执行，要清除（例如列名已改回模板名）用 `--mapping '{}'`。
 6. **提示持久化**：告诉用户，换机器或在云端容器里运行时本地配置会丢，把表格链接设到环境变量 `FEISHU_INBOX_BASE`，`init` 会自动绑定它（历史表格有映射时，换机器后需要再执行一次第 5 步，或把配置文件一并带过去）。
 
 ## 注意

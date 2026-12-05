@@ -91,7 +91,7 @@ feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title"
     --mapping '{"todos": {"table": "我的待办", "fields": {"title": "事项"}}}'
   ```
 
-  `mapping` 的表 key 是 `chats` / `digests` / `todos` / `runs`，字段 key 见 `config/tables.json`；`table` 填表名或 table_id。没映射的按模板名字匹配，缺的列按模板补建，类型不符报错。映射写入配置，之后复用时沿用；读写记录一律用配置里的字段 ID，所以改过名的列也能正常读写。单选列的选项（活跃度「高/中/低」、状态「待处理」等）需与模板一致。
+  `mapping` 的表 key 是 `chats` / `digests` / `todos` / `runs`，字段 key 见 `config/tables.json`；`table` 填表名或 table_id。没映射的按模板名字匹配，缺的列按模板补建，类型不符报错。映射写入配置，之后复用时沿用（带新的 `--mapping` 重新 `init` 可修改，`--mapping '{}'` 清除）；读写记录一律用配置里的字段 ID，所以改过名的列也能正常读写。单选列的选项（活跃度「高/中/低」、状态「待处理」等）需与模板一致。
 
 ## 表结构
 
