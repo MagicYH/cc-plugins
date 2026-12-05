@@ -1,0 +1,69 @@
+{
+  "base_name": "群消息助理",
+  "tables": {
+    "chats": {
+      "name": "群组档案",
+      "fields": {
+        "name": { "name": "群名称", "type": "text" },
+        "chat": { "name": "群", "type": "group_chat", "multiple": false },
+        "chat_id": { "name": "chat_id", "type": "text" },
+        "description": { "name": "群描述", "type": "text" },
+        "positioning": { "name": "群定位", "type": "text" },
+        "topics": { "name": "主要议题", "type": "text" },
+        "activity": { "name": "活跃度", "type": "select", "multiple": false, "options": [{ "name": "高", "hue": "Red" }, { "name": "中", "hue": "Orange" }, { "name": "低", "hue": "Gray" }] },
+        "follow": { "name": "是否关注", "type": "checkbox" },
+        "external": { "name": "外部群", "type": "checkbox" },
+        "chat_link": { "name": "群链接", "type": "text", "style": { "type": "url" } },
+        "watermark": { "name": "水位线(毫秒)", "type": "number" },
+        "last_message_at": { "name": "最后消息时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "digests": {
+      "name": "群摘要",
+      "fields": {
+        "name": { "name": "群名称", "type": "text" },
+        "chat": { "name": "群", "type": "group_chat", "multiple": false },
+        "chat_id": { "name": "chat_id", "type": "text" },
+        "window": { "name": "时间窗", "type": "text" },
+        "message_count": { "name": "消息数", "type": "number" },
+        "summary": { "name": "摘要", "type": "text" },
+        "decisions": { "name": "决策与结论", "type": "text" },
+        "risks": { "name": "风险与待定", "type": "text" },
+        "run_id": { "name": "运行ID", "type": "text" },
+        "created_at": { "name": "生成时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "todos": {
+      "name": "待办",
+      "fields": {
+        "title": { "name": "标题", "type": "text" },
+        "detail": { "name": "详情", "type": "text" },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "待处理", "hue": "Blue" }, { "name": "进行中", "hue": "Orange" }, { "name": "已完成", "hue": "Green" }, { "name": "误报", "hue": "Gray" }] },
+        "due": { "name": "截止时间", "type": "datetime", "style": { "format": "yyyy/MM/dd" } },
+        "chat": { "name": "来源群", "type": "group_chat", "multiple": false },
+        "chat_name": { "name": "群名称", "type": "text" },
+        "chat_link": { "name": "群链接", "type": "text", "style": { "type": "url" } },
+        "message_link": { "name": "来源消息链接", "type": "text", "style": { "type": "url" } },
+        "message_id": { "name": "来源消息ID", "type": "text" },
+        "evidence": { "name": "原文证据", "type": "text" },
+        "proposer": { "name": "提出人", "type": "text" },
+        "confidence": { "name": "置信度", "type": "number" },
+        "todo_id": { "name": "todo_id", "type": "text" },
+        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "runs": {
+      "name": "运行日志",
+      "fields": {
+        "run_id": { "name": "运行ID", "type": "text" },
+        "started_at": { "name": "开始时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "finished_at": { "name": "结束时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "scanned": { "name": "扫描群数", "type": "number" },
+        "hits": { "name": "命中群数", "type": "number" },
+        "messages": { "name": "新消息数", "type": "number" },
+        "todos": { "name": "新待办数", "type": "number" },
+        "errors": { "name": "错误", "type": "text" }
+      }
+    }
+  }
+}
