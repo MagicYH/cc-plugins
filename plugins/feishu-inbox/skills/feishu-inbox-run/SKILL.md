@@ -20,7 +20,7 @@ description: 一键处理飞书群消息：找出有新消息的群、逐群总�
 
    `im:message.group_msg:get_as_user`（以用户身份读群消息）属于敏感权限，可能需要企业管理员审批。
 3. 检查：`lark-cli auth status` 里 `identities.user.available` 为 true。
-4. 初始化表格：`feishu-inbox init`（用已有表格时加 `--bind <多维表格链接>`）。把 `data.url` 告诉用户。可重复执行，只补缺的表和字段。
+4. 初始化表格：执行 `feishu-inbox init`，它会复用已有表格（本地配置、`FEISHU_INBOX_BASE`、同名表格），都没有才按模板新建。没有配置（命令报 `not_initialized`）、用户要用历史表格或 `init` 报错时，先按 **feishu-inbox-setup** 技能完成配置。把 `data.url` 告诉用户。
 
 ## 一轮流程
 
@@ -45,7 +45,7 @@ description: 一键处理飞书群消息：找出有新消息的群、逐群总�
 
 | 错误码 | 处理 |
 | --- | --- |
-| `not_initialized` / `config_incomplete` | 执行 `feishu-inbox init` 后重试 |
+| `not_initialized` / `config_incomplete` | 按 feishu-inbox-setup 技能完成配置后重试 |
 | `auth_required` | 提示用户 `lark-cli auth login`（scope 见上） |
 | `lark_error` 且消息含 `99991672`、`99991679`、`scope`、`permission` | 缺权限：告诉用户缺哪个 scope，用 `lark-cli auth login --scope <scope>` 补授权 |
 | 其他 `lark_error` | 记入日志的 errors，继续处理其他群 |

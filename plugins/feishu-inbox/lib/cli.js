@@ -4,12 +4,15 @@ import { createLarkRunner, runRaw, larkBin } from './lark.js';
 import { configPath, requireConfig, loadTemplate, mergeSettings, TABLE_KEYS } from './config.js';
 import { createTable } from './table.js';
 
-const COMMANDS = ['init', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log'];
+const COMMANDS = ['init', 'inspect', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log'];
 
 const USAGE = `feishu-inbox <命令> [参数]   （所有飞书调用以用户身份执行：lark-cli --as user）
 
 命令：
-  init [--bind <多维表格链接或 token>] [--name <名称>]      新建或绑定多维表格（默认名「群消息助理」），写入配置
+  init [--bind <链接或token>] [--name <名称>] [--mapping <JSON|@文件>]
+                                                            复用或按模板新建多维表格（默认名「群消息助理」），写入配置；
+                                                            顺序：--bind → 本地配置 → FEISHU_INBOX_BASE → 按名称查找 → 新建
+  inspect <链接或token> [--mapping <JSON|@文件>]            只读：列出历史表格的表和字段及与模板的匹配，供拟映射
   scan [--max-chats N] [--miss-limit K] [--lookback-days D] [--exclude-muted] [--include-external]
                                                             按活跃时间倒序找出有新消息的群（默认跳过外部群）
   messages <chat_id> [--since-ms MS] [--limit N] [--out 文件]  读水位线之后的消息（时间正序、已压缩）
@@ -22,6 +25,7 @@ const USAGE = `feishu-inbox <命令> [参数]   （所有飞书调用以用户�
   log --json <JSON>                                         写一行运行日志
 
 环境变量：FEISHU_INBOX_CONFIG（配置路径，默认 ~/.config/feishu-inbox/config.json）、
+          FEISHU_INBOX_BASE（多维表格链接或 token，本地没有配置时 init 绑定它）、
           FEISHU_INBOX_LARK_BIN（lark-cli 路径）`;
 
 function print(obj) {
@@ -29,7 +33,7 @@ function print(obj) {
 }
 
 /**
- * 组装命令上下文。init 不要求已有配置，其余命令要求配置完整。
+ * 组装命令上下文。init 和 inspect 不要求已有配置，其余命令要求配置完整。
  * @returns {object}
  */
 export function buildContext(command, env, { run, now } = {}) {
@@ -39,11 +43,12 @@ export function buildContext(command, env, { run, now } = {}) {
   const ctx = {
     run: lark,
     configPath: path,
+    env,
     template,
     now: now ?? (() => Date.now()),
     authStatus: () => runRaw(['auth', 'status'], larkBin(env)),
   };
-  if (command === 'init') return ctx;
+  if (command === 'init' || command === 'inspect') return ctx;
   const config = requireConfig(path, template);
   ctx.config = config;
   ctx.settings = mergeSettings(config.settings);

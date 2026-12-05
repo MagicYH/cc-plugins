@@ -87,5 +87,5 @@ cc-plugins/
 以用户本人身份找出有新消息的群，总结每个群在做什么，抽取与我相关的待办，全部写入多维表格「群消息助理」。不需要把机器人拉进群。详见 [plugins/feishu-inbox/README.md](plugins/feishu-inbox/README.md)。
 
 - 安装：`/plugin install feishu-inbox@cc-plugins`，另需 lark-cli 并以用户身份登录（`lark-cli auth login`，scope 见插件 README）。
-- 首次使用：`feishu-inbox init` 建表并写入配置 `~/.config/feishu-inbox/config.json`。
+- 首次使用：`feishu-inbox init` 复用已有表格（本地配置、环境变量 `FEISHU_INBOX_BASE` 或同名表格），都没有时按模板新建，配置写入 `~/.config/feishu-inbox/config.json`；已有历史表格时让 Claude 按 `feishu-inbox-setup` 技能帮你绑定。
 - 运行：对 Claude 说"跑一下群消息助理"（`feishu-inbox-run` 技能）；可单独使用扫描、总结、抽取待办三个技能，或用 `feishu-inbox todo add` 直接创建待办。

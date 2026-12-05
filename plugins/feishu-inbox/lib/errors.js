@@ -15,6 +15,7 @@ export const ErrorCode = Object.freeze({
   NOT_INITIALIZED: 'not_initialized',
   CONFIG_INCOMPLETE: 'config_incomplete',
   NOT_FOUND: 'not_found',
+  AMBIGUOUS: 'ambiguous',
   AUTH_REQUIRED: 'auth_required',
   LARK_ERROR: 'lark_error',
   INTERNAL: 'internal',
