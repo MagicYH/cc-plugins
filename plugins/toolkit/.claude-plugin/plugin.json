@@ -1,6 +1,6 @@
 {
   "name": "toolkit",
-  "description": "通用工具集：tech-doc（写技术文档）技能",
-  "version": "0.1.0",
+  "description": "通用工具集：tech-doc（写技术文档）技能和 doc-reviewer（文档审阅）subagent",
+  "version": "0.2.0",
   "author": { "name": "magic" }
 }

@@ -20,7 +20,7 @@
     {
       "name": "toolkit",
       "source": "./plugins/toolkit",
-      "description": "通用工具集：tech-doc（写技术文档）技能"
+      "description": "通用工具集：tech-doc（写技术文档）技能和 doc-reviewer（文档审阅）subagent"
     }
   ]
 }

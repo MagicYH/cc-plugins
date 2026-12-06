@@ -92,7 +92,7 @@ cc-plugins/
 
 ### 写技术文档（toolkit 插件的 tech-doc 技能）
 
-toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 → 整体思路和流程图 → 分情况处理 → 关键代码"的顺序写设计方案和模块说明，要求配图、用真实例子、写明未验证项。
+toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 → 整体思路和流程图 → 分情况处理 → 关键代码"的顺序写设计方案和模块说明，要求配图、用真实例子、写明未验证项。写完后交给 doc-reviewer subagent 审阅，按"必须改 / 建议改"返回问题清单，改完再审，最多 3 轮；3 轮仍未通过时交付并列出未解决的问题。
 
 - 安装：`/plugin install toolkit@cc-plugins`
 - 使用：对 Claude 说"写个设计文档""给这个模块写说明"。骨架和完整示例见 `plugins/toolkit/skills/tech-doc/` 下的 `design-doc.md`、`module-doc.md`。
