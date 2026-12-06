@@ -89,3 +89,10 @@ cc-plugins/
 - 安装：`/plugin install feishu-inbox@cc-plugins`，另需 lark-cli 并以用户身份登录（`lark-cli auth login`，scope 见插件 README）。
 - 首次使用：`feishu-inbox init` 复用已有表格（本地配置、环境变量 `FEISHU_INBOX_BASE` 或同名表格），都没有时按模板新建，配置写入 `~/.config/feishu-inbox/config.json`；已有历史表格时让 Claude 按 `feishu-inbox-setup` 技能帮你绑定。
 - 运行：对 Claude 说"跑一下群消息助理"（`feishu-inbox-run` 技能）；可单独使用扫描、总结、抽取待办三个技能，或用 `feishu-inbox todo add` 直接创建待办。
+
+### 写技术文档（toolkit 插件的 tech-doc 技能）
+
+toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 → 整体思路和流程图 → 分情况处理 → 关键代码"的顺序写设计方案和模块说明，要求配图、用真实例子、写明未验证项。
+
+- 安装：`/plugin install toolkit@cc-plugins`
+- 使用：对 Claude 说"写个设计文档""给这个模块写说明"。骨架和完整示例见 `plugins/toolkit/skills/tech-doc/` 下的 `design-doc.md`、`module-doc.md`。
