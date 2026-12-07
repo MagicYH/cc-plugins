@@ -4,7 +4,7 @@
 
 新建插件 `plugins/ontology`，用飞书多维表格存一份 Palantir 式的 ontology（本体：业务对象、属性和对象之间的关系），让 Claude 能查询它，并在合适的时候从对话里自动提取实体和关系、去重后写进去。方案分五部分：
 
-1. **结构由 `ontology.json` 定义，自动生成表**：每个对象类型一张表，属性对应字段，关系对应双向关联字段。每个对象有一个全局稳定 ID `oid`，不依赖飞书的 record_id。
+1. **结构由 `ontology.json` 定义，自动生成表**：每个对象类型一张表，属性对应字段，跨表关系对应双向关联字段（PSM 之间的 `calls` 是同表关系，用单向关联）。每个对象有一个全局稳定 ID `oid`，不依赖飞书的 record_id。
 2. **检索交给 CLI**：提供 `get`、`search`、`traverse` 三个命令。飞书不支持 join，多跳查询由 CLI 在本地逐跳完成。
 3. **提取由 Claude 完成，CLI 负责把关**：Claude 产出结构化 JSON，`ontology ingest` 负责校验、查重、按置信度分流，然后写入。置信度高的直接写进对象表；拿不准的进「候选」表，等人确认。
 4. **提取只在值得的时候触发**：由技能描述引导 Claude 在对话里出现可沉淀的事实时主动调用，也支持显式命令；数据来源只限对话和用户的显式要求，暂不接其他来源。每次写入后用一句话告诉用户记了什么。**不在每轮 Stop 钩子里跑**，理由见 4.1 节。
@@ -128,7 +128,7 @@ sequenceDiagram
 | 超出 schema | 类型、属性或关系不在 `ontology.json` 里 | 拒绝写入这一项 | 返回 `schema_violation`；Claude 应改写成 `schema_proposals` 项 |
 | schema 提案 | 输入里带 `schema_proposals` | 写进提案表，状态为「待处理」 | 不改 schema，也不建字段 |
 
-属性只填空不覆盖，关系只增不删。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
+属性只填空不覆盖，关系只增不删。关联单元格的写入是整列覆盖（P0 实测），所以加关系时 CLI 先读出当前列表、取并集再写回。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
 
 ## 5. 管理：查重、合并、溯源
 
@@ -141,7 +141,7 @@ sequenceDiagram
 3. **相似匹配**：字符二元组的 Jaccard 相似度，例如「paymentcore」和「paymentcoreapi」的二元组分别是 10 个和 13 个，共有 10 个，得 10/13 ≈ 0.77；只返回 ≥ 0.6 的前 5 个。
 4. 只在同一类型内比较，`Pipeline` 的「payment.core.api 线上发布」不会匹配到 `PSM` 的「payment.core.api」。
 
-数据从对应类型表全量读出（每页 200 条）。一万条约 50 次请求，一期可以接受；二期加本地索引缓存（见第 10 节）。
+候选集先在服务端粗筛（P0 实测 `intersects` 是不区分大小写的子串包含，支持 `or` 组合）：把名称按 `.`、`:`、空格切成片段，取长度 ≥ 2 的片段，对「名称」和「别名」各发一条 `intersects` 条件，用 `or` 连起来；再在本地对粗筛结果做第 2、3 步打分。名称切不出可用片段时才全表读取（`--format ndjson` 每次最多 2000 条，一万条约 5 次请求）。P4 再加本地索引缓存（见第 10 节）。
 
 ### 5.2 合并（merge）
 
@@ -157,7 +157,7 @@ stateDiagram-v2
 合并时：
 1. 被合并对象的名称和别名并入保留对象的「别名」。
 2. 保留对象为空的属性用被合并对象的值补上；两边都有值且不同的，进候选表。
-3. 把指向被合并对象的关系改为指向保留对象（逐个改关联字段，飞书自动同步反向字段）。
+3. 把指向被合并对象的关系改为指向保留对象：对每个指向该类型的关联字段，用 `intersects` 筛出引用了被合并对象的记录，在本地把列表里的 record_id 换成保留对象（整列覆盖，先读后写），再用 `+record-batch-update` 每批最多 200 条写回；跨表双向关联的反向列由飞书自动同步。
 4. 被合并对象的「状态」改为「已合并」，「合并到」填保留对象的 oid。**不删记录。**
 5. 记一条溯源，操作为 `merge`。
 
@@ -212,7 +212,7 @@ stateDiagram-v2
 
 `concernsResource` 一期可选：不需要时从 `ontology.json` 去掉即可，其余关系不受影响。
 
-`provision` 会把每个 link 建成 `from` 表上的双向关联字段（`"type": "link", "bidirectional": true, "link_table": <to 表 id>, "bidirectional_link_field_name": inverse_name`），飞书自动在 `to` 表生成反向列；`calls` 的两端是同一张表，两列都建在 PSM 表上。`traverse` 的路径里正反两个方向的名字都能用，例如 `ownedBy` 等价于沿 `owns` 反向走。
+`provision` 会把每个 link 建成 `from` 表上的双向关联字段（`"type": "link", "bidirectional": true, "link_table": <to 表 id>, "bidirectional_link_field_name": inverse_name`），飞书自动在 `to` 表生成名为 `inverse_name` 的反向列，正反两列自动同步（P0 实测）。`from` 和 `to` 是同一张表时（`calls`），飞书不会生成反向列（P0 实测：接口返回了反向字段 ID，但表里没有这一列），所以 `provision` 把它建成单向关联（`bidirectional: false`），反向走 `calledBy` 时由 CLI 用 `["调用下游", "intersects", [{"id": <record_id>}]]` 筛出上游。`traverse` 的路径里正反两个方向的名字都能用，例如 `ownedBy` 等价于沿 `owns` 反向走。
 
 #### 建模说明
 
@@ -301,7 +301,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology provision` | schema 改过后补建表和字段（只增不删；同名不同类型时报错） | 是 |
 | `ontology schema` | 输出当前 schema，供 Claude 提取前读取 | 是 |
 | `ontology get <oid> [--provenance]` | 读一个对象：属性、各关系的 oid 和名称；已合并时跟随到保留对象 | 是 |
-| `ontology search --type PSM [--q payment] [--where status=在线] [--limit 20]` | `--q` 按名称和别名在本地打分；`--where` 用服务端 `==` 精确筛选 | 是 |
+| `ontology search --type PSM [--q payment] [--where status=在线] [--limit 20]` | `--q` 先用服务端 `intersects` 对名称和别名粗筛，再在本地打分；`--where` 用服务端 `==` 精确筛选 | 是 |
 | `ontology traverse <oid> --path calls.dependsOn [--limit 50]` | 沿关系逐跳走，返回每一跳的对象 | 是 |
 | `ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}]'` | 每个实体返回最多 5 个候选和匹配分 | 是 |
 | `ontology ingest --file 路径 [--dry-run]` | 校验、查重、分流、写入；`--dry-run` 只返回计划，不写 | 是 |
@@ -311,7 +311,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology proposals` | 列出待处理的 schema 提案 | 是 |
 | `ontology schema adopt <提案record_id>` | 把提案合进 `ontology.json` 并执行 provision；只在用户明确要求时调用 | 是 |
 
-`traverse` 的执行过程：从起点读出关联字段里的 record_id 列表，按目标表分组，用 `+record-list --filter-json` 加 OR 条件一次取回这一跳的所有对象，再走下一跳。每跳最多保留 `--limit` 个对象，防止数据量爆炸。举例：`traverse psm_k3m9x2a7 --path calls.dependsOn` 第一跳拿到 payment.core.api 调用的下游「risk.gateway.api」「billing.ledger.rpc」，第二跳拿到这些下游依赖的资源「redis:risk_cache」「mysql:ledger_db」。反过来，`traverse res_p8d2q1c4 --path usedBy.calledBy` 做影响面分析：先找到依赖 `mysql:payment_db` 的 PSM，再找调用它们的上游。
+`traverse` 的执行过程：从起点读出关联字段里的 record_id 列表（关联单元格只返回 `[{"id": record_id}]`，不带名称），按目标表分组，用 `+record-get --json '{"record_id_list": [...]}'` 一次取回这一跳的对象（每次最多 200 个，不存在的 ID 列在 `record_not_found` 里），再走下一跳；同表单向关联的反向（`calledBy`）改用 `+record-list` 加 `intersects` 筛选。`get` 展示关系名称时同样用 `+record-get` 批量取名。每跳最多保留 `--limit` 个对象，防止数据量爆炸。举例：`traverse psm_k3m9x2a7 --path calls.dependsOn` 第一跳拿到 payment.core.api 调用的下游「risk.gateway.api」「billing.ledger.rpc」，第二跳拿到这些下游依赖的资源「redis:risk_cache」「mysql:ledger_db」。反过来，`traverse res_p8d2q1c4 --path usedBy.calledBy` 做影响面分析：先找到依赖 `mysql:payment_db` 的 PSM，再找调用它们的上游。
 
 `ingest` 的输入（`/tmp/extract.json`）：
 
@@ -393,10 +393,11 @@ plugins/ontology/
 | 风险 | 影响 | 应对 |
 |---|---|---|
 | 没有事务 | `ingest` 写到一半失败，会出现「对象已写、关系没写」 | 固定写入顺序：对象 → 关系 → 溯源。重跑同一个文件是幂等的：已有 oid 只填空属性，关系取并集。输出里列出失败项 |
-| 同表并发写报 1254291 | 并行写入会失败 | 所有写入串行；批量新建每批最多 200 条 |
-| API 调用频率限制 | 大批量提取或合并时被限流 | 遇到限流错误码后退避重试 3 次；单次 `ingest` 控制在 50 个对象以内 |
-| 单表行数上限 | 对象太多时写不进去 | 定位是几百到几万个对象的个人或团队知识库；具体上限跟版本有关，需要核实 |
-| 查重需要全表读取 | 对象一多，`resolve` 和 `search --q` 就慢 | 二期加本地索引缓存（`~/.cache/ontology/<类型>.json`，按「更新时间」增量刷新） |
+| 同表并发写报 1254291 | 并行写入会失败 | 所有写入串行；批量新建、更新、删除和按 ID 读取每批最多 200 条（P0 实测，超出直接报错）。P0 里 4 路并发新建没有复现 1254291，但官方文档仍要求串行，保持不变 |
+| 关联单元格写入是整列覆盖 | 只写新增的那一条会把已有关系冲掉 | 加关系和合并时先读当前列表、在本地合并后整列写回；读和写之间有人手改同一格时，手改会丢失，概率低，接受 |
+| API 调用频率限制 | 大批量提取或合并时被限流 | 具体数值未查到（lark-cli 文档和 help 都没写多维表格的 QPS）；lark-cli 会把网关限流报成 99991400 或 HTTP 429。遇到这两种错误后指数退避重试 3 次；单次 `ingest` 控制在 50 个对象以内 |
+| 单表行数上限 | 对象太多时写不进去 | 定位是几百到几万个对象的个人或团队知识库；具体上限未查到（lark-cli 文档和 help 都没写），跟租户版本有关 |
+| 查重需要读大量数据 | 对象一多，`resolve` 和 `search --q` 就慢 | 一期用服务端 `intersects` 粗筛，只有切不出片段时才全表读取；P4 加本地索引缓存（`~/.cache/ontology/<类型>.json`，按「更新时间」增量刷新） |
 | 人在飞书里直接改了数据 | 例如手动删行导致关系悬空、手动改名后别名没同步 | 删了的对象 `get` 返回 not_found；手动修改视为人工确认，不回滚 |
 | 提取质量 | 错的事实被自动写入 | 阈值默认 0.8；属性只填空；冲突一律进候选；有溯源可查可改 |
 
@@ -404,22 +405,29 @@ plugins/ontology/
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| P0 实测 | 用以用户身份登录的 lark-cli 确认下面「未验证项」里的行为 | 每一项有结论，写进代码注释 |
+| P0 实测（**已完成**） | 用以用户身份登录的 lark-cli 确认关联、筛选、批量接口的行为 | 结论见下方「P0 实测结论」；实现时写进代码注释 |
 | P1 存储和检索 | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理 | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进 | proposals、schema adopt、setup 技能 | 采纳一条「新属性」提案后，字段自动建好 |
 | P4 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P5 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
-### 未验证项
+### P0 实测结论
 
-以下 lark-cli 行为仓库里没有实测记录，本容器的 lark-cli 正在安装和登录，P0 需要逐项确认：
+2026-12-07 用 lark-cli 1.0.100、用户身份，在测试 base `ontology-P0-test`（PSM 表、Resource 表）里实测：
 
-1. **跨表的双向关联**：botmux-extend 只验证过关联**本表**的字段（`link_table` 为自身 table_id）。`link_table` 指向另一张表、同时 `bidirectional: true` 时，反向列能否自动建在目标表上，还不确定。不行的话退回成：两边各建一个单向关联，由 CLI 同时写两边。
-2. **关联字段的筛选**：已实测 `intersects` 可以按关联字段筛选；`traverse` 需要的「按多个 record_id 取记录」，打算用 `+record-list` 加 OR 条件实现，或者用 `+record-get` 传多个 `--record-id`，两种都没测过。
-3. **文本模糊筛选**：只实测过 `==`。如果服务端支持 `contains`，`search --q` 可以先在服务端粗筛，减少全表读取。
-4. **批量更新和删除**：仓库里只用过 `+record-batch-create` 和单条 `+record-upsert`。合并时要逐条改关联，有没有批量更新命令决定了合并的速度。设计上不依赖删除。
-5. **单表行数和调用频率的具体上限**。
+| # | 项目 | 结论 | 对设计的影响 |
+|---|---|---|---|
+| 1 | 跨表双向关联 | 可用。`+field-create` 传 `{"type":"link","link_table":<表B>,"bidirectional":true,"bidirectional_link_field_name":"被依赖于"}`，表 B 自动生成名为「被依赖于」的反向列；从任一侧新增、替换、清空关联，另一侧都自动同步 | 保持双向关联方案，不需要 CLI 双写 |
+| 2 | 同表双向关联 | 不可用。接口返回 `bidirectional_link_field_id`，但表里不存在这一列（`+field-get` 报 not_found），只剩正向列 | `calls` 建成单向关联；反向 `calledBy` 用 `intersects` 筛选（6.1、第 7 节） |
+| 3 | 单元格格式 | 关联：写 `[{"id":"rec..."}]`，读回 `[{"id":"rec..."}]`，不带名称；写入是整列覆盖，`[]` 清空。人员：写 `[{"id":"ou_..."}]`，读回 `[{"id":"ou_...","name":"..."}]` | 加关系先读后写并集（4.3、5.2、第 10 节）；展示关系名称需要再取一次记录 |
+| 4 | 按多个 record_id 取记录 | `+record-get` 重复 `--record-id` 或 `--json '{"record_id_list":[...]}'` 可用，单次最多 200 个，不存在的 ID 列在 `record_not_found`；`+record-list` 按文本字段的 `or` 条件也可用 | `traverse` 和 `get` 用 `+record-get` 批量取 |
+| 5 | 文本筛选 | `intersects`（子串包含、不区分大小写，中文可用）、`disjoint`、`==`、`!=` 可用；`contains`、`isNot` 也被接受，结果和 `intersects`、`!=` 一样，但不在官方操作符列表里，不使用；`and`、`or` 组合可用；`intersects` 的值只能是单个字符串，不能传数组。另有 `+record-search --keyword --search-field` 做关键词搜索 | `search --q` 和 `resolve` 改为服务端粗筛加本地打分（5.1、第 7 节） |
+| 6 | 批量更新和删除 | `+record-batch-update --json '{"update_records":{"recA":{...}}}'` 和 `+record-delete`（重复 `--record-id` 或 `--json`，需要 `--yes`）都可用，单次最多 200 条，超出直接报错；批量更新不校验 record_id 是否存在 | 合并改为批量更新（5.2）；设计仍不依赖删除 |
+| 7 | 并发、行数、频率上限 | 4 路并发新建没有复现 1254291；单表行数和 QPS 的具体数值在 lark-cli 文档和 help 里未查到；lark-cli 对网关限流返回 99991400 或 HTTP 429 | 保持串行写入；限流按这两种错误退避（第 10 节） |
+| 8 | 按关联字段反查 | `["依赖资源","intersects",[{"id":"rec..."}]]` 可以查出指向某条记录的所有记录，数组里多个 ID 表示命中任意一个；`["依赖资源","empty"]` 可用；人员字段同样支持 `intersects` | 用于同表反向遍历和合并时找引用方 |
+
+另外：`+record-list --format json` 每次最多 200 条，`--format ndjson` 每次最多 2000 条，全表读取用 ndjson。
 
 ## 已确认决策
 
