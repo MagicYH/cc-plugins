@@ -96,3 +96,10 @@ toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 �
 
 - 安装：`/plugin install toolkit@cc-plugins`
 - 使用：对 Claude 说"写个设计文档""给这个模块写说明"。骨架和完整示例见 `plugins/toolkit/skills/tech-doc/` 下的 `design-doc.md`、`module-doc.md`。
+
+### Ontology（ontology 插件）
+
+用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，让 Claude 按名称检索、沿关系多跳查询（例如「这个库出问题会影响哪些服务」）。详见 [plugins/ontology/README.md](plugins/ontology/README.md)，设计见 [docs/ontology-design.md](docs/ontology-design.md)。
+
+- 安装：`/plugin install ontology@cc-plugins`，另需 lark-cli 并以用户身份登录（scope 见插件 README）。
+- 首次使用：`ontology init` 建表（`ontology-setup` 技能），之后对 Claude 提问即可（`ontology-query` 技能）。

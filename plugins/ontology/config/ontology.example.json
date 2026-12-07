@@ -1,0 +1,34 @@
+{
+  "base_name": "Ontology",
+  "types": {
+    "Person": { "name": "人员", "prefix": "per", "properties": {
+      "feishu_user": { "name": "飞书账号", "type": "user", "multiple": false },
+      "title": { "name": "职责", "type": "text" } } },
+    "PSM": { "name": "PSM", "prefix": "psm", "properties": {
+      "description": { "name": "描述", "type": "text" },
+      "kind": { "name": "服务类型", "type": "select", "options": ["RPC", "HTTP", "Job", "Consumer"] },
+      "status": { "name": "状态", "type": "select", "options": ["在线", "下线中", "已下线"] },
+      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } } } },
+    "Pipeline": { "name": "部署流水线", "prefix": "pipe", "properties": {
+      "url": { "name": "链接", "type": "text", "style": { "type": "url" } },
+      "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] },
+      "region": { "name": "区域", "type": "text" } } },
+    "Resource": { "name": "依赖资源", "prefix": "res", "properties": {
+      "kind": { "name": "资源类型", "type": "select", "options": ["MySQL", "Redis", "TCC", "MQ", "ES", "对象存储", "其他"] },
+      "identifier": { "name": "标识", "type": "text" },
+      "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] } } },
+    "Todo": { "name": "待办", "prefix": "todo", "properties": {
+      "status": { "name": "状态", "type": "select", "options": ["待处理", "进行中", "已完成", "已取消"] },
+      "due": { "name": "截止日期", "type": "datetime" },
+      "priority": { "name": "优先级", "type": "select", "options": ["P0", "P1", "P2"] } } }
+  },
+  "links": {
+    "owns":             { "from": "Person", "to": "PSM",      "name": "负责PSM",    "inverse": "ownedBy",       "inverse_name": "负责人" },
+    "calls":            { "from": "PSM",    "to": "PSM",      "name": "调用下游",   "inverse": "calledBy",      "inverse_name": "被上游调用" },
+    "deployedBy":       { "from": "PSM",    "to": "Pipeline", "name": "部署流水线", "inverse": "deploys",       "inverse_name": "所属PSM" },
+    "dependsOn":        { "from": "PSM",    "to": "Resource", "name": "依赖资源",   "inverse": "usedBy",        "inverse_name": "被依赖于" },
+    "assignedTo":       { "from": "Todo",   "to": "Person",   "name": "处理人",     "inverse": "todos",         "inverse_name": "待办" },
+    "concerns":         { "from": "Todo",   "to": "PSM",      "name": "关联PSM",    "inverse": "psmTodos",      "inverse_name": "相关待办" },
+    "concernsResource": { "from": "Todo",   "to": "Resource", "name": "关联资源",   "inverse": "resourceTodos", "inverse_name": "相关待办" }
+  }
+}

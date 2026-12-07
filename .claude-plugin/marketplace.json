@@ -21,6 +21,11 @@
       "name": "toolkit",
       "source": "./plugins/toolkit",
       "description": "通用工具集：tech-doc（写技术文档）技能和 doc-reviewer（文档审阅）subagent"
+    },
+    {
+      "name": "ontology",
+      "source": "./plugins/ontology",
+      "description": "Palantir 式 ontology：用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，供 Claude 检索和多跳查询"
     }
   ]
 }

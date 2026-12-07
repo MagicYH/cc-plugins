@@ -1,0 +1,60 @@
+{
+  "object_fields": {
+    "name": { "name": "名称", "type": "text" },
+    "oid": { "name": "oid", "type": "text" },
+    "aliases": { "name": "别名", "type": "text" },
+    "state": { "name": "记录状态", "type": "select", "multiple": false, "options": [{ "name": "有效", "hue": "Green" }, { "name": "已合并", "hue": "Gray" }] },
+    "merged_into": { "name": "合并到", "type": "text" },
+    "confidence": { "name": "置信度", "type": "number" },
+    "source_count": { "name": "来源数", "type": "number" },
+    "created_at": { "name": "创建时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } },
+    "updated_at": { "name": "更新时间", "type": "updated_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
+  },
+  "tables": {
+    "candidates": {
+      "name": "候选",
+      "fields": {
+        "summary": { "name": "摘要", "type": "text" },
+        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "对象", "hue": "Blue" }, { "name": "属性", "hue": "Purple" }, { "name": "关系", "hue": "Turquoise" }] },
+        "content": { "name": "内容", "type": "text" },
+        "reason": { "name": "原因", "type": "select", "multiple": false, "options": [{ "name": "低置信", "hue": "Orange" }, { "name": "疑似重复", "hue": "Red" }, { "name": "属性冲突", "hue": "Purple" }, { "name": "端点未落地", "hue": "Gray" }] },
+        "suspect": { "name": "疑似对象", "type": "text" },
+        "confidence": { "name": "置信度", "type": "number" },
+        "excerpt": { "name": "原文摘录", "type": "text" },
+        "source_url": { "name": "来源链接", "type": "text", "style": { "type": "url" } },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "待确认", "hue": "Blue" }, { "name": "已采纳", "hue": "Green" }, { "name": "已拒绝", "hue": "Gray" }] },
+        "run_id": { "name": "run_id", "type": "text" },
+        "created_at": { "name": "创建时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "proposals": {
+      "name": "schema 提案",
+      "fields": {
+        "title": { "name": "提案", "type": "text" },
+        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "新类型", "hue": "Blue" }, { "name": "新属性", "hue": "Purple" }, { "name": "新关系", "hue": "Turquoise" }] },
+        "definition": { "name": "定义", "type": "text" },
+        "reason": { "name": "理由", "type": "text" },
+        "examples": { "name": "例子", "type": "text" },
+        "count": { "name": "出现次数", "type": "number" },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "待处理", "hue": "Blue" }, { "name": "已采纳", "hue": "Green" }, { "name": "已拒绝", "hue": "Gray" }] }
+      }
+    },
+    "provenance": {
+      "name": "溯源",
+      "fields": {
+        "summary": { "name": "摘要", "type": "text" },
+        "oid": { "name": "oid", "type": "text" },
+        "op": { "name": "操作", "type": "select", "multiple": false, "options": [{ "name": "新建", "hue": "Green" }, { "name": "设属性", "hue": "Blue" }, { "name": "加关系", "hue": "Turquoise" }, { "name": "合并", "hue": "Purple" }, { "name": "采纳候选", "hue": "Orange" }] },
+        "field": { "name": "字段", "type": "text" },
+        "value": { "name": "值", "type": "text" },
+        "source_kind": { "name": "来源类型", "type": "select", "multiple": false, "options": [{ "name": "对话", "hue": "Blue" }, { "name": "手工", "hue": "Gray" }] },
+        "source_url": { "name": "来源链接", "type": "text", "style": { "type": "url" } },
+        "excerpt": { "name": "原文摘录", "type": "text" },
+        "confidence": { "name": "置信度", "type": "number" },
+        "mode": { "name": "写入方式", "type": "select", "multiple": false, "options": [{ "name": "自动", "hue": "Blue" }, { "name": "人工采纳", "hue": "Green" }] },
+        "run_id": { "name": "run_id", "type": "text" },
+        "time": { "name": "时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    }
+  }
+}

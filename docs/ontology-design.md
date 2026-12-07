@@ -141,7 +141,7 @@ sequenceDiagram
 3. **相似匹配**：字符二元组的 Jaccard 相似度，例如「paymentcore」和「paymentcoreapi」的二元组分别是 10 个和 13 个，共有 10 个，得 10/13 ≈ 0.77；只返回 ≥ 0.6 的前 5 个。
 4. 只在同一类型内比较，`Pipeline` 的「payment.core.api 线上发布」不会匹配到 `PSM` 的「payment.core.api」。
 
-候选集先在服务端粗筛（P0 实测 `intersects` 是不区分大小写的子串包含，支持 `or` 组合）：把名称按 `.`、`:`、空格切成片段，取长度 ≥ 2 的片段，对「名称」和「别名」各发一条 `intersects` 条件，用 `or` 连起来；再在本地对粗筛结果做第 2、3 步打分。名称切不出可用片段时才全表读取（`--format ndjson` 每次最多 2000 条，一万条约 5 次请求）。P4 再加本地索引缓存（见第 10 节）。
+候选集先在服务端粗筛（P0 实测 `intersects` 是不区分大小写的子串包含，支持 `or` 组合）：先做 NFKC，再把名称按 `.`、`:`、`/`、`-`、`_` 和空白切成片段，归一化后取长度 ≥ 2 的片段，对「名称」和「别名」各发一条 `intersects` 条件，用 `or` 连起来；再在本地对粗筛结果做第 2、3 步打分。名称切不出可用片段时才全表读取（一期用 `--format json` 每页 200 条翻页；数据量大时可改用 `--format ndjson`，每次最多 2000 条）。P4 再加本地索引缓存（见第 10 节）。
 
 ### 5.2 合并（merge）
 
@@ -158,7 +158,7 @@ stateDiagram-v2
 1. 被合并对象的名称和别名并入保留对象的「别名」。
 2. 保留对象为空的属性用被合并对象的值补上；两边都有值且不同的，进候选表。
 3. 把指向被合并对象的关系改为指向保留对象：对每个指向该类型的关联字段，用 `intersects` 筛出引用了被合并对象的记录，在本地把列表里的 record_id 换成保留对象（整列覆盖，先读后写），再用 `+record-batch-update` 每批最多 200 条写回；跨表双向关联的反向列由飞书自动同步。
-4. 被合并对象的「状态」改为「已合并」，「合并到」填保留对象的 oid。**不删记录。**
+4. 被合并对象的「记录状态」改为「已合并」，「合并到」填保留对象的 oid。**不删记录。**
 5. 记一条溯源，操作为 `merge`。
 
 `get psm_old` 会自动跟随「合并到」，返回保留的对象并加一条提示；`search` 和 `traverse` 默认跳过已合并的对象。
@@ -231,7 +231,7 @@ stateDiagram-v2
 | 名称 | 文本（主字段） | 显示名 |
 | oid | 文本 | 全局稳定 ID：类型前缀加 8 位 base36，例如 `psm_k3m9x2a7`。创建后不变，CLI 一律以它为主键 |
 | 别名 | 文本 | 多个别名用换行分隔，查重时参与匹配 |
-| 状态 | 单选 | 有效 / 已合并 |
+| 记录状态 | 单选 | 有效 / 已合并。不叫「状态」，避免和 PSM、待办的「状态」属性重名 |
 | 合并到 | 文本 | 已合并时填保留对象的 oid |
 | 置信度 | 数字 | 0～1，人工采纳的记 1 |
 | 来源数 | 数字 | 溯源记录条数 |
@@ -289,7 +289,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 
 ### 6.4 本地配置
 
-`~/.config/ontology/config.json`（可用 `ONTOLOGY_CONFIG` 指定）记录 base_token、链接，以及每张表的 table_id 和「key → 字段 ID」映射，结构和 feishu-inbox 的配置相同。另外记录 `auto_accept_threshold`（默认 0.8）。
+`~/.config/ontology/config.json`（可用 `ONTOLOGY_CONFIG` 指定）记录 base_token、链接，以及每张表的 table_id 和「key → 字段 ID」映射，结构和 feishu-inbox 的配置相同。对象表的 key 带前缀区分三类列：`sys.<系统字段>`、`prop.<属性>`、`link.<步名>`（正向列用关系名，跨表反向列用反向名；同表关系只有正向列）。另外记录 `auto_accept_threshold`（默认 0.8）。
 
 ## 7. CLI 命令
 
@@ -301,7 +301,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology provision` | schema 改过后补建表和字段（只增不删；同名不同类型时报错） | 是 |
 | `ontology schema` | 输出当前 schema，供 Claude 提取前读取 | 是 |
 | `ontology get <oid> [--provenance]` | 读一个对象：属性、各关系的 oid 和名称；已合并时跟随到保留对象 | 是 |
-| `ontology search --type PSM [--q payment] [--where status=在线] [--limit 20]` | `--q` 先用服务端 `intersects` 对名称和别名粗筛，再在本地打分；`--where` 用服务端 `==` 精确筛选 | 是 |
+| `ontology search --type PSM [--q payment] [--where status=在线] [--limit 20]` | `--q` 先用服务端 `intersects` 对名称和别名粗筛，再在本地打分；`--where` 精确筛选文本、数字、单选属性：没有 `--q` 时下推服务端（文本和数字用 `==`，单选用 `intersects [值]`），有 `--q` 时在本地筛（服务端条件只能一层 and 或 or） | 是 |
 | `ontology traverse <oid> --path calls.dependsOn [--limit 50]` | 沿关系逐跳走，返回每一跳的对象 | 是 |
 | `ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}]'` | 每个实体返回最多 5 个候选和匹配分 | 是 |
 | `ontology ingest --file 路径 [--dry-run]` | 校验、查重、分流、写入；`--dry-run` 只返回计划，不写 | 是 |
@@ -406,7 +406,7 @@ plugins/ontology/
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P0 实测（**已完成**） | 用以用户身份登录的 lark-cli 确认关联、筛选、批量接口的行为 | 结论见下方「P0 实测结论」；实现时写进代码注释 |
-| P1 存储和检索 | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
+| P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理 | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进 | proposals、schema adopt、setup 技能 | 采纳一条「新属性」提案后，字段自动建好 |
 | P4 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
