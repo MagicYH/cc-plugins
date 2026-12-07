@@ -28,6 +28,11 @@ import { InboxError, ErrorCode } from './errors.js';
  * @property {number} lookback_days  新群首次回看天数
  * @property {number} max_messages   每群每轮最多读多少条消息
  * @property {number} max_todos      每轮最多写入多少条待办
+ * @property {number} push_silence_minutes 同一个群两次推进的最小间隔（分钟）
+ * @property {number} push_daily_limit     每个群每天（北京时间自然日）最多推进几次
+ * @property {number} quiet_start_hour     免打扰开始（北京时间，整点，含）
+ * @property {number} quiet_end_hour       免打扰结束（北京时间，整点，不含）
+ * @property {boolean} quiet_weekends      周末全天免打扰
  */
 
 /** @type {Settings} */
@@ -37,6 +42,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lookback_days: 7,
   max_messages: 500,
   max_todos: 20,
+  push_silence_minutes: 30,
+  push_daily_limit: 3,
+  quiet_start_hour: 22,
+  quiet_end_hour: 8,
+  quiet_weekends: true,
 });
 
 export const TABLE_KEYS = Object.freeze(['chats', 'digests', 'todos', 'runs']);
@@ -91,7 +101,7 @@ export function requireConfig(path, template = loadTemplate()) {
     }
   }
   if (problems.length) {
-    throw new InboxError(ErrorCode.CONFIG_INCOMPLETE, `配置 ${path} 缺少：${problems.join('、')}。可删除后重新执行 feishu-inbox init`);
+    throw new InboxError(ErrorCode.CONFIG_INCOMPLETE, `配置 ${path} 缺少：${problems.join('、')}。重新执行 feishu-inbox init 即可补齐（复用原表格，缺的列按模板补建）`);
   }
   return config;
 }

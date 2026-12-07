@@ -1,6 +1,7 @@
 // 调用 lark-cli 的唯一入口。其余模块只依赖 LarkRunner 签名，测试里用假 runner 替换。
 //
-// - 业务命令一律追加 `--as user`：以用户本人身份读群、写表，不需要把机器人拉进群。
+// - 业务命令默认追加 `--as user`：以用户本人身份读群、写表，不需要把机器人拉进群。
+//   唯一例外是待办推进：以当前应用的机器人身份（`--as bot`）发消息、查机器人自身信息。
 // - lark-cli 成功时 stdout 输出 {ok: true, data}；失败时把 {ok: false, error} 写到 stderr 并非零退出。
 // - `auth status` 不走这个信封，直接输出状态对象，用 runRaw 读取。
 
@@ -29,10 +30,13 @@ function parseJson(text) {
   }
 }
 
-/** @returns {LarkRunner} */
-export function createLarkRunner(bin = larkBin()) {
+/**
+ * @param {'user'|'bot'} identity
+ * @returns {LarkRunner}
+ */
+export function createLarkRunner(bin = larkBin(), identity = 'user') {
   return async (args) => {
-    const { err, stdout, stderr } = await exec(bin, [...args, '--as', 'user']);
+    const { err, stdout, stderr } = await exec(bin, [...args, '--as', identity]);
     const parsed = parseJson(stdout) ?? parseJson(stderr);
     if (!parsed) {
       const detail = (stderr || stdout || err?.message || '').trim();

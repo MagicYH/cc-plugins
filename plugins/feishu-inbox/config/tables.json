@@ -15,7 +15,10 @@
         "external": { "name": "外部群", "type": "checkbox" },
         "chat_link": { "name": "群链接", "type": "text", "style": { "type": "url" } },
         "watermark": { "name": "水位线(毫秒)", "type": "number" },
-        "last_message_at": { "name": "最后消息时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+        "last_message_at": { "name": "最后消息时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "human_count": { "name": "人类成员数", "type": "number" },
+        "bot_count": { "name": "Bot成员数", "type": "number" },
+        "bot_group": { "name": "Bot群", "type": "checkbox" }
       }
     },
     "digests": {
@@ -49,7 +52,13 @@
         "proposer": { "name": "提出人", "type": "text" },
         "confidence": { "name": "置信度", "type": "number" },
         "todo_id": { "name": "todo_id", "type": "text" },
-        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "executor": { "name": "执行方", "type": "select", "multiple": false, "options": [{ "name": "人", "hue": "Purple" }, { "name": "Bot", "hue": "Turquoise" }] },
+        "executor_reason": { "name": "判定理由", "type": "text" },
+        "push_status": { "name": "推进状态", "type": "select", "multiple": false, "options": [{ "name": "未推进", "hue": "Gray" }, { "name": "已推进", "hue": "Green" }, { "name": "已跳过", "hue": "Orange" }] },
+        "push_target": { "name": "推进对象", "type": "text" },
+        "pushed_at": { "name": "推进时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "push_note": { "name": "推进备注", "type": "text" }
       }
     },
     "runs": {
