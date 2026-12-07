@@ -16,6 +16,11 @@
       "name": "feishu-inbox",
       "source": "./plugins/feishu-inbox",
       "description": "飞书群消息助理：以用户身份找出有新消息的群、总结群画像、抽取待办，全部写入多维表格"
+    },
+    {
+      "name": "toolkit",
+      "source": "./plugins/toolkit",
+      "description": "通用工具集：tech-doc（写技术文档）技能和 doc-reviewer（文档审阅）subagent"
     }
   ]
 }
