@@ -1,9 +1,10 @@
 // 测试共用的假对象：一个内存里的多维表格，按 lark-cli 的入参和返回结构模拟（P0 实测的行为）。
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { main } from '../lib/cli.js';
 import { loadExampleSchema } from '../lib/config.js';
+import { createTable } from '../lib/table.js';
 
 /** 取某个 flag 的值。 */
 export function flag(args, name) {
@@ -182,4 +183,26 @@ export async function runCli(argv, env, deps) {
     out = text;
   }
   return { code, out };
+}
+
+/**
+ * init 一个假 base，返回 {env, base, config, T, S, cli}：T 是对象表、S 是系统表（都按逻辑名读写），
+ * cli(...argv) 运行命令。
+ */
+export async function initBase() {
+  const env = tempEnv();
+  const base = fakeBase();
+  await runCli(['init'], env, { run: base.run });
+  const config = JSON.parse(readFileSync(env.ONTOLOGY_CONFIG, 'utf8'));
+  const T = Object.fromEntries(Object.keys(config.types).map((t) => [t, createTable(base.run, config.base_token, config.types[t])]));
+  const S = Object.fromEntries(Object.keys(config.system).map((k) => [k, createTable(base.run, config.base_token, config.system[k])]));
+  const cli = (...argv) => runCli(argv, env, { run: base.run });
+  return { env, base, config, T, S, cli };
+}
+
+/** 把 JSON 写进临时文件，返回路径。 */
+export function writeTemp(env, name, value) {
+  const path = join(dirname(env.ONTOLOGY_CONFIG), name);
+  writeFileSync(path, JSON.stringify(value));
+  return path;
 }

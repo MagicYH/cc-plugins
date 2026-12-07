@@ -4,7 +4,7 @@ import { createLarkRunner, larkBin } from './lark.js';
 import { configPath, schemaPath, readConfig, requireConfig, loadSystemTemplate, loadSchema } from './config.js';
 import { createStore } from './objects.js';
 
-const COMMANDS = ['init', 'provision', 'schema', 'get', 'search', 'traverse'];
+const COMMANDS = ['init', 'provision', 'schema', 'get', 'search', 'traverse', 'resolve', 'ingest', 'review', 'accept', 'reject', 'merge', 'proposals'];
 
 const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行：lark-cli --as user）
 
@@ -17,6 +17,13 @@ const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行
   search --type <类型> [--q <关键词>] [--where <属性key=值,...>] [--limit 20]
                                               按名称和别名搜索（服务端子串粗筛 + 本地打分），--where 精确筛选属性
   traverse <oid> --path <步.步...> [--limit 50] 沿关系逐跳走，正反两个方向的名字都能用，例如 usedBy.calledBy
+  resolve --json '[{"type","name","aliases"}]'  每个实体返回同类型里最多 5 个相似对象和匹配分（也可用 --file）
+  ingest --file <提取结果.json> [--dry-run]     校验、查重、按置信度分流后写入；--dry-run 只返回计划
+  review [--run <run_id>]                       列出待确认的候选
+  accept <候选record_id>... [--as <oid>]         采纳候选（置信度记 1）；--as 把对象候选并入已有对象
+  reject <候选record_id>...                      拒绝候选
+  merge <oid> --into <oid>                      软合并：引用改指向保留对象，别名和空属性并入，不删记录
+  proposals                                     列出待处理的 schema 提案
 
 环境变量：ONTOLOGY_SCHEMA（schema 路径，默认 ~/.config/ontology/ontology.json）、
           ONTOLOGY_CONFIG（配置路径，默认 ~/.config/ontology/config.json）、ONTOLOGY_LARK_BIN（lark-cli 路径）`;

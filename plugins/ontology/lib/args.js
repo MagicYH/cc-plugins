@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { OntologyError, ErrorCode } from './errors.js';
 
 /** 不带取值的开关参数，出现即为 'true'。 */
-const SWITCHES = ['help', 'provenance'];
+const SWITCHES = ['help', 'provenance', 'dry-run'];
 
 /**
  * 解析命令行参数。`--key value` 和 `--key=value` 都支持；SWITCHES 里的参数不带取值；其余是位置参数。
@@ -60,4 +61,22 @@ export function intFlag(flags, name, fallback) {
     throw new OntologyError(ErrorCode.INVALID_ARGS, `--${name} 需要非负整数，收到：${flags[name]}`);
   }
   return n;
+}
+
+/** 读 --json 或 --file 里的 JSON。 */
+export function readJsonInput(flags, label) {
+  let text = flags.json;
+  if (text === undefined && flags.file !== undefined) {
+    try {
+      text = readFileSync(flags.file, 'utf8');
+    } catch (e) {
+      throw new OntologyError(ErrorCode.INVALID_ARGS, `读不了 ${flags.file}：${e.message}`);
+    }
+  }
+  if (text === undefined) throw new OntologyError(ErrorCode.INVALID_ARGS, `缺少参数 --json 或 --file（${label}）`);
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new OntologyError(ErrorCode.INVALID_ARGS, `${label} 不是合法 JSON：${e.message}`);
+  }
 }

@@ -125,10 +125,10 @@ sequenceDiagram
 | 低置信 | 置信度 < 阈值 | 不写对象表 | 进候选表 |
 | 属性冲突 | 已有对象的属性有值，提取到的新值和它不同 | 不覆盖 | 进候选表，附上旧值和新值 |
 | 关系端点未落地 | 关系的任一端进了候选，或者引用的 oid 不存在 | 不写关系 | 关系也进候选，和端点一起审核 |
-| 超出 schema | 类型、属性或关系不在 `ontology.json` 里 | 拒绝写入这一项 | 返回 `schema_violation`；Claude 应改写成 `schema_proposals` 项 |
+| 超出 schema | 类型、属性或关系不在 `ontology.json` 里，或单选值不在选项里 | 拒绝写入这一项（只拒绝出问题的属性，对象其余部分照常写入；端点本身被拒绝的关系也拒绝，返回 `endpoint_rejected`） | 返回 `schema_violation`；Claude 应改写成 `schema_proposals` 项 |
 | schema 提案 | 输入里带 `schema_proposals` | 写进提案表，状态为「待处理」 | 不改 schema，也不建字段 |
 
-属性只填空不覆盖，关系只增不删。关联单元格的写入是整列覆盖（P0 实测），所以加关系时 CLI 先读出当前列表、取并集再写回。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
+属性只填空不覆盖，关系只增不删。关系类型也可以写反向名（如 `ownedBy`），CLI 换成正向关系并交换两端。关联单元格的写入是整列覆盖（P0 实测），所以加关系时 CLI 先读出当前列表、取并集再写回。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
 
 ## 5. 管理：查重、合并、溯源
 
@@ -276,7 +276,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 |---|---|---|
 | 摘要 | 文本（主字段） | 例如「psm_k3m9x2a7.dependsOn += res_p8d2q1c4」 |
 | oid | 文本 | 被写入的对象 |
-| 操作 | 单选 | 新建 / 设属性 / 加关系 / 合并 / 采纳候选 |
+| 操作 | 单选 | 新建 / 设属性 / 加关系 / 合并 / 采纳候选（`accept` 写入的都记为采纳候选，具体改了什么看摘要和字段） |
 | 字段 | 文本 | 属性或关系的 key |
 | 值 | 文本 | |
 | 来源类型 | 单选 | 对话 / 手工 |
@@ -303,10 +303,10 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology get <oid> [--provenance]` | 读一个对象：属性、各关系的 oid 和名称；已合并时跟随到保留对象 | 是 |
 | `ontology search --type PSM [--q payment] [--where status=在线] [--limit 20]` | `--q` 先用服务端 `intersects` 对名称和别名粗筛，再在本地打分；`--where` 精确筛选文本、数字、单选属性：没有 `--q` 时下推服务端（文本和数字用 `==`，单选用 `intersects [值]`），有 `--q` 时在本地筛（服务端条件只能一层 and 或 or） | 是 |
 | `ontology traverse <oid> --path calls.dependsOn [--limit 50]` | 沿关系逐跳走，返回每一跳的对象 | 是 |
-| `ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}]'` | 每个实体返回最多 5 个候选和匹配分 | 是 |
+| `ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}]'` | 每个实体返回最多 5 个候选和匹配分（也可用 `--file`） | 是 |
 | `ontology ingest --file 路径 [--dry-run]` | 校验、查重、分流、写入；`--dry-run` 只返回计划，不写 | 是 |
 | `ontology review [--run 运行ID]` | 列出待确认的候选 | 是 |
-| `ontology accept <候选record_id>...` / `reject ...` | 采纳（按「内容」写入，置信度记 1）或拒绝 | 是 |
+| `ontology accept <候选record_id>... [--as <oid>]` / `reject ...` | 采纳（按「内容」写入，置信度记 1；`--as` 把疑似重复的对象候选并入已有对象）或拒绝。采纳复用 ingest 的计划和写入，属性候选覆盖旧值，关系候选要求两端已落地 | 是 |
 | `ontology merge <oid> --into <oid>` | 软合并 | 是 |
 | `ontology proposals` | 列出待处理的 schema 提案 | 是 |
 | `ontology schema adopt <提案record_id>` | 把提案合进 `ontology.json` 并执行 provision；只在用户明确要求时调用 | 是 |
@@ -341,15 +341,22 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 {
   "ok": true,
   "data": {
-    "run_id": "ing_20261207_1530_x7",
-    "written": { "objects": [{ "ref": "o3", "oid": "per_q2w8e4r1", "created": true }], "links": 1 },
-    "candidates": [{ "ref": "link#2", "reason": "低置信", "record_id": "recv9a1B" }],
+    "run_id": "ing_da4d656b4efb",
+    "written": {
+      "objects": [{ "ref": "o3", "oid": "per_q2w8e4r1", "name": "李雷", "created": true }],
+      "links": [{ "item": "links[0]", "type": "dependsOn", "from": "psm_k3m9x2a7", "to": "res_p8d2q1c4" }]
+    },
+    "unchanged": [{ "ref": "o2", "oid": "res_p8d2q1c4", "name": "mysql:payment_db" }],
+    "candidates": [{ "item": "links[1]", "reason": "低置信", "summary": "关系 李雷 —负责PSM→ payment.core.api", "record_id": "recv9a1B" }],
+    "proposals": [],
     "rejected": []
   }
 }
 ```
 
-第二条关系（李雷负责的是 payment.core.api，还是只是 payment_db 这个库？）置信度 0.6，进了候选，等用户确认。
+第二条关系（李雷负责的是 payment.core.api，还是只是 payment_db 这个库？）置信度 0.6，进了候选，等用户确认。o1 补了别名 `payment.core`，记在 `written.objects` 里（`created: false`，`changes` 列出改动）；没有改动的已有对象列在 `unchanged`。
+
+`run_id` 是输入内容的哈希（`ing_<12 位>`），新对象的 oid 由 run_id 和 ref 决定，所以重跑同一输入时能认出上次已经建好的对象；候选和溯源按 (run_id, 摘要) 去重，schema 提案的「例子」带 `[run_id]`，同一 run 不重复计数。
 
 ## 8. 技能
 
@@ -392,7 +399,7 @@ plugins/ontology/
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| 没有事务 | `ingest` 写到一半失败，会出现「对象已写、关系没写」 | 固定写入顺序：对象 → 关系 → 溯源。重跑同一个文件是幂等的：已有 oid 只填空属性，关系取并集。输出里列出失败项 |
+| 没有事务 | `ingest` 写到一半失败，会出现「对象已写、关系没写」 | 固定写入顺序：新建对象 → 更新对象 → 关系 → 候选 → 溯源 → schema 提案，失败时报出失败的步骤和已完成的步骤。重跑同一个文件是幂等的（见第 7 节 run_id）：已有 oid 只填空属性，关系取并集，候选和溯源去重。限制：在写溯源前中断时，重跑不会为已经写进去的属性和关系补记溯源（新建对象的溯源会补记） |
 | 同表并发写报 1254291 | 并行写入会失败 | 所有写入串行；批量新建、更新、删除和按 ID 读取每批最多 200 条（P0 实测，超出直接报错）。P0 里 4 路并发新建没有复现 1254291，但官方文档仍要求串行，保持不变 |
 | 关联单元格写入是整列覆盖 | 只写新增的那一条会把已有关系冲掉 | 加关系和合并时先读当前列表、在本地合并后整列写回；读和写之间有人手改同一格时，手改会丢失，概率低，接受 |
 | API 调用频率限制 | 大批量提取或合并时被限流 | 具体数值未查到（lark-cli 文档和 help 都没写多维表格的 QPS）；lark-cli 会把网关限流报成 99991400 或 HTTP 429。遇到这两种错误后指数退避重试 3 次；单次 `ingest` 控制在 50 个对象以内 |
@@ -407,7 +414,7 @@ plugins/ontology/
 |---|---|---|
 | P0 实测（**已完成**） | 用以用户身份登录的 lark-cli 确认关联、筛选、批量接口的行为 | 结论见下方「P0 实测结论」；实现时写进代码注释 |
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
-| P2 提取和管理 | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
+| P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进 | proposals、schema adopt、setup 技能 | 采纳一条「新属性」提案后，字段自动建好 |
 | P4 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P5 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
@@ -428,6 +435,8 @@ plugins/ontology/
 | 8 | 按关联字段反查 | `["依赖资源","intersects",[{"id":"rec..."}]]` 可以查出指向某条记录的所有记录，数组里多个 ID 表示命中任意一个；`["依赖资源","empty"]` 可用；人员字段同样支持 `intersects` | 用于同表反向遍历和合并时找引用方 |
 
 另外：`+record-list --format json` 每次最多 200 条，`--format ndjson` 每次最多 2000 条，全表读取用 ndjson。
+
+P2 实测补充：单选写字符串或 `["选项"]` 都可以（统一写数组）；日期写毫秒时间戳或 `"2026-12-20"` 都可以；URL 样式的文本字段读回是 markdown 链接 `[u](u)`，读取时还原成 `u`，否则和写入值比较会误判属性冲突。
 
 ## 已确认决策
 

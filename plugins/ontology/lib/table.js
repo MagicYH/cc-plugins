@@ -34,7 +34,11 @@ export const CELL = Object.freeze({
   readCheckbox: (v) => v === true || v === 'true',
   readText(v) {
     if (v === null || v === undefined) return null;
-    if (typeof v === 'string') return v;
+    if (typeof v === 'string') {
+      // URL 样式的文本字段读回是 markdown 链接 "[u](u)"（P2 实测），还原成 u，避免和写入的值比较时误判冲突
+      const m = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(v);
+      return m && m[1] === m[2] ? m[1] : v;
+    }
     // 富文本 / 链接可能以对象或数组返回，取其中的文字
     if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : x?.text ?? x?.link ?? '')).join('');
     return v.text ?? v.link ?? String(v);

@@ -21,6 +21,8 @@ test('CELL：关联、人员、单选的读写格式（P0 实测）', () => {
   assert.equal(CELL.readSelect(null), null);
   assert.deepEqual(CELL.readSelect(['a', 'b'], true), ['a', 'b']);
   assert.deepEqual(chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.equal(CELL.readText('[https://x.com/a](https://x.com/a)'), 'https://x.com/a', 'URL 字段读回的 markdown 链接还原');
+  assert.equal(CELL.readText('[文档](https://x.com/a)'), '[文档](https://x.com/a)');
 });
 
 test('list：筛选条件里的逻辑名换成字段 ID，按 has_more 翻页', async () => {

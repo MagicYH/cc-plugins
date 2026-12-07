@@ -25,7 +25,7 @@
     {
       "name": "ontology",
       "source": "./plugins/ontology",
-      "description": "Palantir 式 ontology：用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，供 Claude 检索和多跳查询"
+      "description": "Palantir 式 ontology：用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，供 Claude 检索、多跳查询，并从对话中提取实体和关系、查重后写入"
     }
   ]
 }

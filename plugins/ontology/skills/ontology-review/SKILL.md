@@ -1,0 +1,34 @@
+---
+name: ontology-review
+description: 审核 ontology 的待确认候选、合并重复对象、查看 schema 提案。用户说"看看待确认的""ontology 里有哪些候选""这两个是同一个服务，合并一下""采纳/拒绝这条""有哪些 schema 提案"时使用；提取后有内容进了候选、用户要处理时也使用。
+---
+
+# 审核 ontology
+
+所有命令输出 JSON：成功 `{"ok": true, "data": ...}`，失败 `{"ok": false, "error": {"code", "message"}}`。
+
+**由用户决定**：逐条或按批次把候选列给用户，用户说采纳、拒绝或合并后再执行。不要替用户批量采纳。
+
+## 候选
+
+1. **列出**：`ontology review [--run <run_id>]`，只列状态为「待确认」的，对象在前、属性其次、关系在后。每条有：
+   - `summary`、`kind`（对象 / 属性 / 关系）、`reason`（低置信 / 疑似重复 / 属性冲突 / 端点未落地）、`suspect`（疑似的已有对象 oid）、`excerpt`（原文）、`record_id`。
+   - 给用户看时写清楚：是什么、为什么进了候选、原文是什么。疑似重复的，用 `ontology get <suspect>` 把已有对象一起给用户对比。
+2. **采纳**：`ontology accept <record_id>...`。置信度记 1，溯源记「人工采纳」。
+   - 对象候选：按原提取内容写入。疑似重复且用户认为就是那个已有对象时，用 `accept <record_id> --as <已有 oid>` 并入已有对象（补别名和空属性）。
+   - 属性候选：用候选里的新值覆盖旧值。
+   - 关系候选：两端都要已落地。报「端点还没落地」时，先采纳对应的对象候选；同一条命令里同时给对象和关系的 record_id 也可以，CLI 会先处理对象。
+   - 结果里 `accepted: true` 表示完成；有 `error` 的说明原因，`skipped` 表示已经处理过。
+3. **拒绝**：`ontology reject <record_id>...`，只改状态，不动对象表。
+
+## 合并
+
+用户确认两个对象是同一个时：`ontology merge <被合并的 oid> --into <保留的 oid>`。
+
+- 只能合并同类型。保留哪个由用户定，一般保留名称更规范的那个。
+- 指向被合并对象的关系改指向保留对象，被合并对象的名称和别名并入保留对象的别名，空属性补上；被合并对象标记为「已合并」，不删记录，`get` 它会跳到保留对象。
+- 两边属性不同的进属性候选（结果里的 `conflicts`），把它们列给用户决定。
+
+## schema 提案
+
+`ontology proposals` 列出待处理的提案（出现次数多的在前）。告诉用户有哪些、各出现几次、例子是什么。采纳提案要改 schema：一键采纳（`schema adopt`）还没实现，目前由用户手动把定义合进 `~/.config/ontology/ontology.json`，再执行 `ontology provision`（`ontology-setup` 技能）。

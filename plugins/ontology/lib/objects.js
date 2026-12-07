@@ -1,11 +1,14 @@
-// 对象表的读取：原始行 → 对象视图，按 oid 查对象（跟随「合并到」），批量取关系两端的名称。
+// 对象表的读取：原始行 → 对象视图，按 oid 查对象（跟随「合并到」），批量取关系两端的名称，按名称查相似对象；
+// 以及三张系统表（候选、schema 提案、溯源）的读写入口。
 
 import { OntologyError, ErrorCode } from './errors.js';
 import { createTable, CELL } from './table.js';
 import { typeOfOid } from './oid.js';
 import { stepsOf } from './schema.js';
+import { fragments, rankCandidates } from './resolve.js';
 
 export const MERGED = '已合并';
+export const ACTIVE = '有效';
 
 /** 按字段定义把原始单元格转成可读值；时间转成 ISO 字符串。 */
 export function readValue(def, raw) {
@@ -45,6 +48,13 @@ export function createStore({ run, config, schema, templates }) {
     if (!cache.has(type)) cache.set(type, createTable(run, config.base_token, config.types[type]));
     return cache.get(type);
   };
+  /** 系统表：candidates / proposals / provenance。 */
+  const system = (key) => {
+    if (!cache.has(`system.${key}`)) cache.set(`system.${key}`, createTable(run, config.base_token, config.system[key]));
+    return cache.get(`system.${key}`);
+  };
+  /** 系统表的原始行 → {record_id, 字段key: 可读值}。 */
+  const readSystem = (key, row) => ({ record_id: row.record_id, ...readRow(templates.system[key].fields, row) });
 
   /** 原始行 → 对象视图。 */
   function toObject(type, row) {
@@ -130,5 +140,20 @@ export function createStore({ run, config, schema, templates }) {
     return out;
   }
 
-  return { table, toObject, active, findByOid, stepRows, linksOf };
+  /**
+   * 同类型里和 query 相似的有效对象（5.1）：服务端按名称和别名的片段 intersects 粗筛，切不出片段时全表读取，
+   * 再在本地打分。
+   * @param {{name: string, aliases?: string[]}} query
+   * @returns {Promise<{record: object, score: number, exact: boolean}[]>} record 是对象视图
+   */
+  async function similar(type, query, { min = 0.6, top = 5 } = {}) {
+    const frags = [...new Set([query.name, ...(query.aliases ?? [])].flatMap(fragments))];
+    const filter = frags.length
+      ? { logic: 'or', conditions: frags.flatMap((f) => [['sys.name', 'intersects', f], ['sys.aliases', 'intersects', f]]) }
+      : null;
+    const objects = (await table(type).list(filter)).map((r) => toObject(type, r)).filter(active);
+    return rankCandidates(query, objects, { min, top });
+  }
+
+  return { table, system, readSystem, toObject, active, findByOid, stepRows, linksOf, similar };
 }
