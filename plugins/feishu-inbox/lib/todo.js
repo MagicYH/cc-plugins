@@ -9,6 +9,19 @@ import { CELL } from './table.js';
 
 export const DEFAULT_STATUS = '待处理';
 
+/** 执行方：必须由人做，还是可以交给群里的 Bot 做（Bot 群里由巡检机器人推进）。 */
+export const EXECUTOR = Object.freeze({ HUMAN: '人', BOT: 'Bot' });
+
+const EXECUTOR_ALIASES = { '人': EXECUTOR.HUMAN, human: EXECUTOR.HUMAN, bot: EXECUTOR.BOT };
+
+/** 规范化执行方；缺省返回 undefined，非法值报错。 */
+export function parseExecutor(value, where = '') {
+  if (value === undefined || value === null || value === '') return undefined;
+  const v = EXECUTOR_ALIASES[String(value).trim().toLowerCase()];
+  if (!v) throw new InboxError(ErrorCode.INVALID_ARGS, `${where}executor 只能是 人 或 Bot，收到：${value}`);
+  return v;
+}
+
 /** 群的 AppLink：点开直接进入群聊。 */
 export function chatLink(chatId) {
   return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`;
@@ -67,6 +80,8 @@ export function validateTodo(input, index = 0) {
     proposer: input.proposer || undefined,
     confidence,
     chat_name: input.chat_name || undefined,
+    executor: parseExecutor(input.executor, where + '的 '),
+    executor_reason: input.executor_reason || undefined,
   };
 }
 
@@ -88,5 +103,7 @@ export function todoValues(todo, { chatName, now }) {
     confidence: todo.confidence,
     todo_id: todoId(todo),
     created_at: CELL.writeDate(now),
+    executor: todo.executor === undefined ? undefined : CELL.writeSelect(todo.executor),
+    executor_reason: todo.executor_reason,
   };
 }

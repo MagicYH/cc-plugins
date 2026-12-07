@@ -1,13 +1,19 @@
 // todo add：创建待办的独立脚本。写入多维表格「待办」表，按 todo_id 去重，已存在的跳过。
 //   单条：todo add --chat-id oc_x --message-id om_x --title 标题 [--detail] [--due YYYY-MM-DD]
 //                  [--evidence 原文] [--proposer 提出人] [--confidence 0~1] [--chat-name 群名]
-//   批量：todo add --json '[{chat_id, message_id, title, detail, due, evidence, proposer, confidence, chat_name}, ...]'
+//                  [--executor 人|Bot] [--executor-reason 判定理由]
+//   批量：todo add --json '[{chat_id, message_id, title, detail, due, evidence, proposer, confidence, chat_name,
+//                            executor, executor_reason}, ...]'
 //         （支持 --json @file），按 200 条一批串行写入。
+//   列出待推进：todo list --pushable [--chat-id oc_x]
+//         执行方为 Bot、状态待处理、没推进过的待办（含上次被规则跳过的），按创建时间正序。
 
 import { InboxError, ErrorCode } from '../errors.js';
 import { jsonFlag } from '../args.js';
 import { validateTodo, todoId, todoValues } from '../todo.js';
 import { createChatNameResolver } from '../chat.js';
+import { checkTodo, readTodoRow } from '../push.js';
+import { CELL } from '../table.js';
 
 function inputsFrom(flags) {
   if (flags.json !== undefined) {
@@ -24,11 +30,24 @@ function inputsFrom(flags) {
     proposer: flags.proposer,
     confidence: flags.confidence,
     chat_name: flags['chat-name'],
+    executor: flags.executor,
+    executor_reason: flags['executor-reason'],
   }];
 }
 
+async function listPushable(ctx, flags) {
+  if (flags.pushable !== 'true') throw new InboxError(ErrorCode.INVALID_ARGS, '用法：todo list --pushable [--chat-id oc_x]');
+  const rows = await ctx.tables.todos.list();
+  const todos = rows
+    .map((row) => ({ ...readTodoRow(row), created_at: CELL.readDate(row.cells.created_at) }))
+    .filter((t) => checkTodo(t).allowed && (!flags['chat-id'] || t.chat_id === flags['chat-id']))
+    .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
+  return { count: todos.length, todos };
+}
+
 export async function run(ctx, positionals, flags) {
-  if (positionals[0] !== 'add') throw new InboxError(ErrorCode.INVALID_ARGS, '用法：todo add --chat-id --message-id --title …，或 todo add --json <数组>');
+  if (positionals[0] === 'list') return listPushable(ctx, flags);
+  if (positionals[0] !== 'add') throw new InboxError(ErrorCode.INVALID_ARGS, '用法：todo add --chat-id --message-id --title …，todo add --json <数组>，或 todo list --pushable');
   const todos = inputsFrom(flags).map(validateTodo);
   const table = ctx.tables.todos;
   const resolveName = createChatNameResolver({ run: ctx.run, chats: ctx.tables.chats });

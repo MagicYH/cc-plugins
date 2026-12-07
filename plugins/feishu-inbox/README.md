@@ -2,6 +2,8 @@
 
 飞书群消息助理：以**用户本人身份**找出有新消息的群，总结每个群在做什么，抽取与我相关的待办，全部写入一个多维表格「群消息助理」。不需要把机器人拉进群，待办只写多维表格（不写飞书任务），每条都带来源群和原文，方便跟进。
 
+可选的 Bot 群推进：每条待办判定执行方（人 / Bot）。在只有我一个人、其余都是 Bot 的群里，执行方为 Bot 的待办由当前应用的机器人 @ 等待指示的 Bot 推进；执行方为人的只写表，不发消息。
+
 ## 组成
 
 | 组成 | 作用 |
@@ -10,7 +12,7 @@
 | `feishu-chat-scan` 技能 | 采集：按活跃时间倒序找出有新消息的群 |
 | `feishu-chat-digest` 技能 | 理解：增量摘要 + 滚动更新群画像（这个群是做什么的） |
 | `feishu-todo-extract` 技能 | 行动：抽取与我相关的待办，写入「待办」表 |
-| `feishu-inbox-run` 技能 | 编排：串起以上三步，推进水位线、记运行日志 |
+| `feishu-inbox-run` 技能 | 编排：串起以上三步，推进水位线、在 Bot 群推进待办、记运行日志 |
 | `feishu-inbox-setup` 技能 | 配置表格：复用已有表格、为历史表格拟映射并绑定，或按模板新建 |
 
 ## 安装与授权
@@ -38,6 +40,8 @@
    | 读写记录 | `base:record:read`、`base:record:create`、`base:record:update` |
    | 按名称查找已有表格（可选） | `search:docs:read`；没有时 init 跳过这一步并提示 |
 
+   Bot 群推进（可选）：在开发者后台给应用开通机器人能力和 `im:message:send_as_bot`（应用身份权限）并发布版本，把机器人拉进要推进的 Bot 群；lark-cli 要配置应用密钥（`lark-cli whoami --as bot` 可用）。
+
 4. 初始化：`feishu-inbox init`，输出里的 `url` 是表格链接。已有历史表格时可让 Claude 按 `feishu-inbox-setup` 技能帮你绑定，见「表格的持久化与复用」。
 
 ## 命令
@@ -55,13 +59,17 @@
 | `todo add …` | 创建待办，见下 |
 | `commit <chat_id> --watermark-ms MS` | 推进水位线，只能往后 |
 | `log --json <JSON>` | 写一行运行日志 |
+| `todo list --pushable [--chat-id <chat_id>]` | 列出待推进的待办：执行方 Bot、待处理、没推进过（含上次被跳过的） |
+| `members <chat_id>` | 列群成员，判断是否 Bot 群（人类成员恰好 1 个、除巡检机器人外至少 1 个 Bot），回写群组档案 |
+| `push --chat <chat_id> --todo-id <id> --bot <app_id> --text <正文> [--send]` | 以机器人身份 @ 一个 Bot 推进待办；默认只预演，`--send` 才发送并回写推进状态 |
 
 创建待办（可单独使用）：
 
 ```bash
 # 单条
 feishu-inbox todo add --chat-id oc_xxx --message-id om_xxx --title "提交预算初稿" \
-  [--detail 说明] [--due 2026-12-08] [--evidence 原文] [--proposer 张三] [--confidence 0.9] [--chat-name 群名]
+  [--detail 说明] [--due 2026-12-08] [--evidence 原文] [--proposer 张三] [--confidence 0.9] [--chat-name 群名] \
+  [--executor 人|Bot] [--executor-reason 判定理由]
 # 批量（数组，或 --json @file）
 feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title":"提交预算初稿","evidence":"…"}]'
 ```
@@ -69,6 +77,24 @@ feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title"
 `todo_id = sha1(chat_id + message_id + 规范化标题)`，已存在的跳过，所以重跑安全。批量按 200 条一批串行写入。
 
 环境变量：`FEISHU_INBOX_CONFIG`（配置路径，默认 `~/.config/feishu-inbox/config.json`）、`FEISHU_INBOX_BASE`（表格链接或 token，见下节）、`FEISHU_INBOX_LARK_BIN`（lark-cli 路径）。配置里的 `settings` 可覆盖 `max_chats`、`miss_limit`、`lookback_days`、`max_messages`、`max_todos`。
+
+## Bot 群推进
+
+`push` 在发送前强制检查下面的规则，不通过就不发（`--send` 时把待办记为「已跳过」并写原因，下一轮可重试）。规则写在命令里而不是提示词里，防止 Bot 之间互相 @ 形成循环。
+
+| 规则 | 拦截码 |
+| --- | --- |
+| 待办执行方为 Bot、状态待处理、没推进过 | `executor_not_bot` / `status_not_pending` / `already_pushed` |
+| 巡检机器人在群里 | `self_not_in_group`（巡检Bot不在群） |
+| 人类成员恰好 1 个、除巡检机器人外至少 1 个 Bot，成员名单完整 | `not_bot_group` / `members_truncated` |
+| 目标是本群的其他 Bot，不是巡检机器人自己；一次只 @ 一个 | `target_not_in_group` / `target_is_self` |
+| 不在免打扰时段（默认北京时间 22:00~08:00 和周末） | `quiet_hours` |
+| 群里最后一条有效消息不是巡检推进（对方还没回应就不再催） | `awaiting_reply` |
+| 距上次推进超过静默期（默认 30 分钟） | `too_soon` |
+| 当天该群推进次数未达上限（默认 3 次） | `daily_limit` |
+| 判定所需的历史读得全（最多翻 10 页） | `history_truncated` |
+
+消息格式固定为 `@目标Bot 【巡检推进】` + 正文 + 「涉及技术方案取舍或高危操作时，请先在群里说明并等人确认。」，`--text` 只写正文，不能带 `<at>`。阈值可在配置的 `settings` 里覆盖：`push_silence_minutes`、`push_daily_limit`、`quiet_start_hour`、`quiet_end_hour`、`quiet_weekends`。
 
 ## 表格的持久化与复用
 
@@ -99,12 +125,13 @@ feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title"
 
 | 表 | 一行是 | 主要字段 |
 | --- | --- | --- |
-| 群组档案 | 一个群 | 群名称、群（群组字段）、chat_id、群描述、群定位、主要议题、活跃度、是否关注、外部群、群链接、水位线(毫秒)、最后消息时间 |
+| 群组档案 | 一个群 | 群名称、群（群组字段）、chat_id、群描述、群定位、主要议题、活跃度、是否关注、外部群、群链接、水位线(毫秒)、最后消息时间、人类成员数、Bot成员数、Bot群 |
 | 群摘要 | 一个群的一次增量 | 群名称、群、chat_id、时间窗、消息数、摘要、决策与结论、风险与待定、运行ID、生成时间 |
-| 待办 | 一件要我做的事 | 标题、详情、状态（待处理/进行中/已完成/误报）、截止时间、来源群（群组字段）、群名称、群链接、来源消息链接、来源消息ID、原文证据、提出人、置信度、todo_id、创建时间 |
+| 待办 | 一件要我做的事 | 标题、详情、状态（待处理/进行中/已完成/误报）、截止时间、来源群（群组字段）、群名称、群链接、来源消息链接、来源消息ID、原文证据、提出人、置信度、todo_id、创建时间、执行方（人/Bot）、判定理由、推进状态（未推进/已推进/已跳过）、推进对象、推进时间、推进备注 |
 | 运行日志 | 一次运行 | 运行ID、开始/结束时间、扫描群数、命中群数、新消息数、新待办数、错误 |
 
 - 取消「是否关注」的群不再扫描。
+- 插件升级新增列后，重新执行 `feishu-inbox init` 即可在原表格里补建。
 - 飞书没有公开的单条消息直达链接，「来源消息链接」使用群的 AppLink（点开进群），配合「来源消息ID」和「原文证据」定位原消息。
 
 ## 测试

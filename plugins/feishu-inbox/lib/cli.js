@@ -4,9 +4,9 @@ import { createLarkRunner, runRaw, larkBin } from './lark.js';
 import { configPath, requireConfig, loadTemplate, mergeSettings, TABLE_KEYS } from './config.js';
 import { createTable } from './table.js';
 
-const COMMANDS = ['init', 'inspect', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log'];
+const COMMANDS = ['init', 'inspect', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log', 'members', 'push'];
 
-const USAGE = `feishu-inbox <命令> [参数]   （所有飞书调用以用户身份执行：lark-cli --as user）
+const USAGE = `feishu-inbox <命令> [参数]   （飞书调用以用户身份执行：lark-cli --as user；只有 push 以机器人身份发消息）
 
 命令：
   init [--bind <链接或token>] [--name <名称>] [--mapping <JSON|@文件>]
@@ -20,7 +20,13 @@ const USAGE = `feishu-inbox <命令> [参数]   （所有飞书调用以用户�
   profile save <chat_id> --json <JSON>                      按 chat_id 写入/更新群组档案
   digest add <chat_id> --json <JSON>                        写一行群摘要
   todo add --chat-id --message-id --title [--detail] [--due] [--evidence] [--proposer] [--confidence]
+           [--executor 人|Bot] [--executor-reason 理由]
   todo add --json <数组|@文件>                               创建待办（按 todo_id 去重）
+  todo list --pushable [--chat-id <chat_id>]                列出待推进的待办（执行方 Bot、待处理、没推进过）
+  members <chat_id>                                         列群成员，判断是否 Bot 群（只有我一个人、其余是 Bot），回写群组档案
+  push --chat <chat_id> --todo-id <id> --bot <app_id|open_id> --text <正文> [--send]
+                                                            以机器人身份在 Bot 群 @ 一个 Bot 推进待办；默认只预演，
+                                                            --send 才发送。防打扰、防循环规则在命令内强制
   commit <chat_id> --watermark-ms MS                        推进水位线（只能往后）
   log --json <JSON>                                         写一行运行日志
 
@@ -36,7 +42,7 @@ function print(obj) {
  * 组装命令上下文。init 和 inspect 不要求已有配置，其余命令要求配置完整。
  * @returns {object}
  */
-export function buildContext(command, env, { run, now } = {}) {
+export function buildContext(command, env, { run, now, botRun, whoami } = {}) {
   const path = configPath(env);
   const template = loadTemplate();
   const lark = run ?? createLarkRunner(larkBin(env));
@@ -47,6 +53,8 @@ export function buildContext(command, env, { run, now } = {}) {
     template,
     now: now ?? (() => Date.now()),
     authStatus: () => runRaw(['auth', 'status'], larkBin(env)),
+    botRun: botRun ?? createLarkRunner(larkBin(env), 'bot'),
+    whoami: whoami ?? (() => runRaw(['whoami', '--as', 'bot'], larkBin(env))),
   };
   if (command === 'init' || command === 'inspect') return ctx;
   const config = requireConfig(path, template);
