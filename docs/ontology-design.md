@@ -264,11 +264,19 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 |---|---|---|
 | 提案 | 文本（主字段） | 例如「新增类型 告警规则」「PSM 新增属性 SLA 等级」 |
 | 种类 | 单选 | 新类型 / 新属性 / 新关系 |
-| 定义 | 文本 | 可以直接合进 `ontology.json` 的 JSON 片段 |
+| 定义 | 文本 | 可以直接合进 `ontology.json` 的 JSON 片段，写法见下 |
 | 理由 | 文本 | |
 | 例子 | 文本 | 触发这条提案的原文，至少一条 |
 | 出现次数 | 数字 | 同一提案再出现时加 1，不重复建行 |
 | 状态 | 单选 | 待处理 / 已采纳 / 已拒绝 |
+
+「定义」按种类有三种写法（`schema adopt` 按这个解析；新类型和新关系外面也可以包一层 `{"types": ...}` / `{"links": ...}`）：
+
+```json
+{ "新类型": { "Alert": { "name": "告警", "prefix": "alt", "properties": { "level": { "name": "级别", "type": "select", "options": ["P0", "P1"] } } } },
+  "新属性": { "type": "PSM", "properties": { "team": { "name": "负责团队", "type": "text" } } },
+  "新关系": { "raises": { "from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM" } } }
+```
 
 **溯源**：
 
@@ -309,7 +317,8 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology accept <候选record_id>... [--as <oid>]` / `reject ...` | 采纳（按「内容」写入，置信度记 1；`--as` 把疑似重复的对象候选并入已有对象）或拒绝。采纳复用 ingest 的计划和写入，属性候选覆盖旧值，关系候选要求两端已落地 | 是 |
 | `ontology merge <oid> --into <oid>` | 软合并 | 是 |
 | `ontology proposals` | 列出待处理的 schema 提案 | 是 |
-| `ontology schema adopt <提案record_id>` | 把提案合进 `ontology.json` 并执行 provision；只在用户明确要求时调用 | 是 |
+| `ontology schema adopt <提案record_id>... [--dry-run]` | 把提案合进 `ontology.json` 并执行 provision，提案改为「已采纳」；只在用户明确要求时调用。只加不改：key 已存在且定义相同算已存在，不同报冲突；合并后整体校验（prefix 唯一、引用的类型存在、字段类型合法、列名不重复）。写入前备份为 `ontology.json.bak.<时间戳>` 并原子写入；provision 失败时回滚 `ontology.json`、提案状态不变（飞书里已建的表或列保留，重跑会复用）。一次多条时全部成功或全部不改。`--dry-run` 只返回新增项和建表计划 | 是 |
+| `ontology schema reject <提案record_id>...` | 拒绝提案，只改状态 | 是 |
 
 `traverse` 的执行过程：从起点读出关联字段里的 record_id 列表（关联单元格只返回 `[{"id": record_id}]`，不带名称），按目标表分组，用 `+record-get --json '{"record_id_list": [...]}'` 一次取回这一跳的对象（每次最多 200 个，不存在的 ID 列在 `record_not_found` 里），再走下一跳；同表单向关联的反向（`calledBy`）改用 `+record-list` 加 `intersects` 筛选。`get` 展示关系名称时同样用 `+record-get` 批量取名。每跳最多保留 `--limit` 个对象，防止数据量爆炸。举例：`traverse psm_k3m9x2a7 --path calls.dependsOn` 第一跳拿到 payment.core.api 调用的下游「risk.gateway.api」「billing.ledger.rpc」，第二跳拿到这些下游依赖的资源「redis:risk_cache」「mysql:ledger_db」。反过来，`traverse res_p8d2q1c4 --path usedBy.calledBy` 做影响面分析：先找到依赖 `mysql:payment_db` 的 PSM，再找调用它们的上游。
 
@@ -364,7 +373,7 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 |---|---|---|
 | `ontology-query` | 用户问「谁负责」「依赖什么」「这个资源出问题影响哪些服务」「和 X 相关的有哪些」 | 先 `search` 找 oid，再 `get` 或 `traverse`；回答时附上 oid，方便追问 |
 | `ontology-extract` | 4.1 节的主动提取和显式要求 | 先 `schema` 再 `resolve` 再 `ingest`；`evidence` 必须是原文；不确定就压低置信度，不要编；超出 schema 的写进 `schema_proposals`；写完用一句话告诉用户记了什么、哪些进了候选 |
-| `ontology-review` | 用户说「看看待确认的」「合并这两个」 | 把候选逐条或按 run 列给用户，由用户决定采纳、拒绝还是合并；不替用户批量采纳 |
+| `ontology-review` | 用户说「看看待确认的」「合并这两个」「有哪些 schema 提案」 | 把候选逐条或按 run 列给用户，由用户决定采纳、拒绝还是合并；不替用户批量采纳。提案先给用户看 `schema adopt --dry-run` 的结果，用户确认后再采纳 |
 | `ontology-setup` | 首次使用、修改 schema、采纳提案 | `init`、`provision`、`schema adopt`；只有这个技能可以改 schema |
 
 ## 9. 目录结构
@@ -386,6 +395,7 @@ plugins/ontology/
 │   ├── ingest.js               # 校验、分流、写入顺序
 │   ├── traverse.js
 │   ├── merge.js
+│   ├── adopt.js                # schema 提案的采纳和拒绝
 │   └── commands/               # 每个子命令一个文件
 ├── skills/ontology-{query,extract,review,setup}/SKILL.md
 ├── test/
@@ -415,7 +425,7 @@ plugins/ontology/
 | P0 实测（**已完成**） | 用以用户身份登录的 lark-cli 确认关联、筛选、批量接口的行为 | 结论见下方「P0 实测结论」；实现时写进代码注释 |
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
-| P3 schema 演进 | proposals、schema adopt、setup 技能 | 采纳一条「新属性」提案后，字段自动建好 |
+| P3 schema 演进（**已完成**） | proposals、schema adopt / reject、setup 和 review 技能 | 采纳一条「新属性」提案后，字段自动建好 |
 | P4 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P5 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
@@ -437,6 +447,8 @@ plugins/ontology/
 另外：`+record-list --format json` 每次最多 200 条，`--format ndjson` 每次最多 2000 条，全表读取用 ndjson。
 
 P2 实测补充：单选写字符串或 `["选项"]` 都可以（统一写数组）；日期写毫秒时间戳或 `"2026-12-20"` 都可以；URL 样式的文本字段读回是 markdown 链接 `[u](u)`，读取时还原成 `u`，否则和写入值比较会误判属性冲突。
+
+P3 实测补充：在测试表格里一次采纳「新属性」「新类型」「新关系」三条提案，耗时约 30 秒：新建了「告警」表，PSM 表补了「负责团队」和「触发告警」，「告警」表自动生成反向列「来源PSM」；随后用新 schema ingest 和 traverse（`raisedBy`）正常。
 
 ## 已确认决策
 

@@ -13,6 +13,9 @@ const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行
                                               新建（或用 --bind 绑定、或复用本地配置里的）多维表格，按 schema 建表，写配置
   provision                                   schema 改过后补建表和字段（只增不删；同名不同类型报错）
   schema                                      输出当前 schema 和每个类型上可走的关系（步）
+  schema adopt <提案record_id>... [--dry-run]    采纳 schema 提案：合进 ontology.json（先备份）并补建表和字段，
+                                              提案改为已采纳；失败时回滚 ontology.json。--dry-run 只返回改动和建表计划
+  schema reject <提案record_id>...               拒绝 schema 提案，不动 schema
   get <oid> [--provenance]                    读一个对象：属性、各关系两端的 oid 和名称；已合并的跟随到保留对象
   search --type <类型> [--q <关键词>] [--where <属性key=值,...>] [--limit 20]
                                               按名称和别名搜索（服务端子串粗筛 + 本地打分），--where 精确筛选属性
@@ -33,10 +36,10 @@ function print(obj) {
 }
 
 /**
- * 组装命令上下文。init 自己处理 schema 和配置；schema 只要 schema；provision 只要配置里的 base_token；
- * 其余命令要求配置完整。
+ * 组装命令上下文。init 自己处理 schema 和配置；schema（不带子命令）只要 schema；provision 只要配置里的 base_token；
+ * 其余命令（含 schema adopt / reject）要求配置完整。
  */
-export function buildContext(command, env, { run } = {}) {
+export function buildContext(command, env, { run, sub } = {}) {
   const system = loadSystemTemplate();
   const ctx = {
     run: run ?? createLarkRunner(larkBin(env)),
@@ -47,7 +50,7 @@ export function buildContext(command, env, { run } = {}) {
   };
   if (command === 'init') return ctx;
   Object.assign(ctx, loadSchema(ctx.schemaPath, system));
-  if (command === 'schema') return ctx;
+  if (command === 'schema' && !sub) return ctx;
   if (command === 'provision') {
     ctx.config = readConfig(ctx.configPath);
     if (!ctx.config?.base_token) throw new OntologyError(ErrorCode.NOT_INITIALIZED, `找不到配置 ${ctx.configPath}，请先执行 ontology init`);
@@ -73,7 +76,7 @@ export async function main(argv, env = process.env, deps = {}) {
       throw new OntologyError(ErrorCode.INVALID_ARGS, `未知命令 ${command}，可用命令：${COMMANDS.join(', ')}`);
     }
     const { positionals, flags } = parseArgs(rest);
-    const ctx = buildContext(command, env, deps);
+    const ctx = buildContext(command, env, { ...deps, sub: command === 'schema' ? positionals[0] : undefined });
     const mod = await import(`./commands/${command}.js`);
     print({ ok: true, data: await mod.run(ctx, positionals, flags) });
     return 0;

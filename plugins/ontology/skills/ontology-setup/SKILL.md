@@ -23,6 +23,7 @@ description: 初始化或更新 ontology 用的飞书多维表格：首次使用
    - `invalid_schema`：把 message 里的问题逐条告诉用户，改好 `ontology.json` 再执行。
    - `config_incomplete` 且提示执行 provision：schema 改过还没补建，执行 `ontology provision`。
    - `config_incomplete` 且提示「应为 xxx，实际是 yyy」或「已有列」：表格里有同名但类型不同的列，请用户改列名或改 schema，不要自动删列。
+5. **采纳 schema 提案**（用户明确要求采纳某条提案时）：先 `ontology schema adopt <提案record_id>... --dry-run` 给用户看要加的定义和要建的表、列，用户确认后执行 `ontology schema adopt <提案record_id>...`。它会备份 `ontology.json`（`ontology.json.bak.<时间戳>`）、合并定义、补建表和列，并把提案改为已采纳；失败时自动回滚 `ontology.json`。不要用它之外的方式替用户改 schema。
 
 ## 注意
 

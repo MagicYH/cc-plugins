@@ -1,6 +1,6 @@
 ---
 name: ontology-review
-description: 审核 ontology 的待确认候选、合并重复对象、查看 schema 提案。用户说"看看待确认的""ontology 里有哪些候选""这两个是同一个服务，合并一下""采纳/拒绝这条""有哪些 schema 提案"时使用；提取后有内容进了候选、用户要处理时也使用。
+description: 审核 ontology 的待确认候选、合并重复对象、查看和采纳 schema 提案。用户说"看看待确认的""ontology 里有哪些候选""这两个是同一个服务，合并一下""采纳/拒绝这条""有哪些 schema 提案""采纳这个提案"时使用；提取后有内容进了候选、用户要处理时也使用。
 ---
 
 # 审核 ontology
@@ -31,4 +31,11 @@ description: 审核 ontology 的待确认候选、合并重复对象、查看 sc
 
 ## schema 提案
 
-`ontology proposals` 列出待处理的提案（出现次数多的在前）。告诉用户有哪些、各出现几次、例子是什么。采纳提案要改 schema：一键采纳（`schema adopt`）还没实现，目前由用户手动把定义合进 `~/.config/ontology/ontology.json`，再执行 `ontology provision`（`ontology-setup` 技能）。
+`ontology proposals` 列出待处理的提案（出现次数多的在前）。告诉用户有哪些、各出现几次、例子是什么。
+
+1. **用户想采纳时先预演**：`ontology schema adopt <record_id>... --dry-run`，把 `added`（要加的类型、属性、关系）和 `provision_plan`（要建的表和列）给用户看，用户确认后再去掉 `--dry-run` 执行。
+2. **采纳**：`ontology schema adopt <record_id>...`。会备份并改写 `~/.config/ontology/ontology.json`、在飞书里补建表和列，提案改为「已采纳」；结果里 `backup` 是备份路径，`created` 是新建的表和列。
+   - 新类型和引用它的新关系放在同一条命令里一起采纳。
+   - 报 `invalid_schema`：把 message 里的问题告诉用户（定义格式不对、key 已存在且定义不同、prefix 重复等），不要自己改提案凑过去。
+   - 报 provision 失败：`ontology.json` 已回滚、提案仍是待处理，把原因告诉用户，问题解决后重跑同一条命令。
+3. **拒绝**：`ontology schema reject <record_id>...`，只改状态。
