@@ -9,6 +9,7 @@
 
 import { OntologyError, ErrorCode } from './errors.js';
 import { validateKeySpec } from './key.js';
+import { validateFreshness } from './freshness.js';
 
 const PROP_TYPES = ['text', 'number', 'select', 'datetime', 'user', 'checkbox'];
 const KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -78,6 +79,8 @@ export function validateSchema(schema, system) {
   for (const [key, t] of Object.entries(types)) {
     if (isObject(t) && t.key !== undefined) problems.push(...validateKeySpec(schema, key, t.key));
   }
+
+  problems.push(...validateFreshness(schema));
 
   for (const [key, names] of Object.entries(columns)) {
     const seen = new Set();

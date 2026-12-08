@@ -438,7 +438,7 @@ plugins/ontology/
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进（**已完成**） | proposals、schema adopt / reject、setup 和 review 技能 | 采纳一条「新属性」提案后，字段自动建好 |
-| P4 质量底座（P4a **已完成**） | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
+| P4 质量底座（P4a、P4b **已完成**） | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
 | P5 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P6 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
@@ -578,6 +578,15 @@ lark-cli contact +search-user --as user --queries "李雷,韩梅梅" --exclude-e
 
 **过期清单**：`ontology check --stale [--type PSM] [--link owns] [--limit 100]` 扫描对象表的「最后核实时间」和「关系核实」，列出过期和未核实的事实；顺带列出扫描中发现的重复唯一标识（多维表格不强制唯一，见 12.8）。`ontology-review` 技能拿这份清单问用户：确认的批量 `confirm`，不再成立的批量 `unlink`。
 
+**P4b 实现补充**（以实测为准）：
+
+- 再确认只对本 run 之前就存在的事实：本 run 新建的对象、本 run 加的关系不再记「再确认」；再确认的溯源按摘要去重，只有新写出的才刷新时间。
+- `ops` 在入候选前校验：端点或关系不存在报 `not_found`，非单选属性或不在选项里的值报 `schema_violation`，状态已是目标值报 `no_change`，都不建候选。`replace` 可以用反向关系名，`keep` 必须恰好一端。
+- 采纳变更候选的溯源 run_id 为 `acc_<候选record_id>`，`confirm` 和 `unlink` 分别为 `cfm_`、`unl_` 加时间；变更操作不增加来源数。
+- 关系核实缓存写入时去掉空的关系项；`merge` 把被合并对象的缓存并入保留对象，并把其他对象缓存里指向它的 oid 改成保留对象，最后核实时间取两者较晚的。
+- `check` 不带参数等同 `--stale`；`--rebuild-verified` 用溯源的写入时间（精确到秒）重建，比当时 run 的时间晚几秒，重建后再跑一次无更新。
+- 真实环境：`provision` 给 5 张对象表补 10 个字段和溯源、候选的新选项约 48 秒；每次 `ingest` 或 `accept` 约 45 秒。用户 `ontology.json` 已按示例补上 `freshness`。
+
 ### 12.3 问题采集
 
 **记录**：新增系统表「问题记录」（12.5）。`ontology-query` 技能每回答一个用户问题，就调用一次 `ontology log-question`（核实问题的追问不记）：
@@ -680,7 +689,7 @@ ontology log-question --json '{
 | 步骤 | 内容 | 验收 |
 |---|---|---|
 | P4a 唯一标识（**已完成**） | `key` 配置、标识计算和归一化、resolve 和 ingest 按标识对齐、人员搜索、`get --key`、provision 补字段和单选选项 | 同一资源用「payment_db」「mysql 的 payment_db」两种说法提取两次，只有一个对象；人员同名进候选，`accept --open-id` 写入正确 |
-| P4b 时效性 | 核实时间和关系核实缓存、再确认、`freshness`、查询标注、`ops` 和变更候选、`check --stale`、`confirm`、`unlink` | 新 run 再次提到已有关系时刷新时间，同 run 重跑不变；把 `owns` 过期天数调成 0 后，`get` 标出 stale；`replace` 候选采纳后负责人被换掉，反向列同步 |
+| P4b 时效性（**已完成**） | 核实时间和关系核实缓存、再确认、`freshness`、查询标注、`ops` 和变更候选、`check --stale`、`confirm`、`unlink` | 新 run 再次提到已有关系时刷新时间，同 run 重跑不变；把 `owns` 过期天数调成 0 后，`get` 标出 stale；`replace` 候选采纳后负责人被换掉，反向列同步 |
 | P4c 问题采集 | 问题记录表、`log-question`、`gaps`、`gaps propose`、`gaps resolve`、技能改动 | 记 3 条同类「缺关系」问题后，`gaps` 合成一组，`gaps propose` 生成的提案能被 `schema adopt --dry-run` 解析 |
 
 ### 12.8 风险

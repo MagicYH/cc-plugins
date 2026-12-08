@@ -50,10 +50,15 @@ test('get：属性、正反向关系（含同表反向 calledBy）、跳过已�
   assert.deepEqual(d.aliases, ['支付核心', 'payment.core']);
   assert.equal(d.properties.status, '在线');
   assert.equal(d.record_id, undefined);
-  assert.deepEqual(d.links.ownedBy, [{ oid: 'per_00000001', name: '李雷' }]);
-  assert.deepEqual(d.links.calls, [{ oid: 'psm_00000002', name: 'risk.gateway.api' }]);
+  const brief = (list) => list.map(({ oid, name }) => ({ oid, name }));
+  assert.deepEqual(brief(d.links.ownedBy), [{ oid: 'per_00000001', name: '李雷' }]);
+  assert.deepEqual(brief(d.links.calls), [{ oid: 'psm_00000002', name: 'risk.gateway.api' }]);
   assert.deepEqual(d.links.calledBy.map((x) => x.oid).sort(), ['psm_00000003', 'psm_00000005']);
-  assert.deepEqual(d.links.dependsOn, [{ oid: 'res_00000001', name: 'mysql:payment_db' }]);
+  assert.deepEqual(brief(d.links.dependsOn), [{ oid: 'res_00000001', name: 'mysql:payment_db' }]);
+  // 测试数据没有核实记录：对象和关系都标「未核实」
+  assert.deepEqual(d.stale, { unverified: true });
+  assert.deepEqual(d.links.calls[0].stale, { unverified: true });
+  assert.equal(d.link_verified, undefined, '内部缓存不输出');
   assert.equal(d.provenance, undefined);
 
   const person = await cli('get', 'per_00000001');
@@ -121,7 +126,8 @@ test('traverse：usedBy.calledBy 影响面分析，from 记录来源；同表反
   assert.equal(code, 0, JSON.stringify(out));
   assert.deepEqual(out.data.start, { oid: 'res_00000001', type: 'Resource', name: 'mysql:payment_db' });
   const [h1, h2] = out.data.hops;
-  assert.deepEqual(h1.objects, [{ oid: 'psm_00000001', name: 'payment.core.api', from: ['res_00000001'] }]);
+  assert.deepEqual(h1.objects.map(({ oid, name, from }) => ({ oid, name, from })), [{ oid: 'psm_00000001', name: 'payment.core.api', from: ['res_00000001'] }]);
+  assert.deepEqual(h1.objects[0].edges, [{ from: 'res_00000001', verified_at: null, stale: { unverified: true } }]);
   assert.deepEqual(h2.objects.map((o) => [o.oid, o.from]).sort(), [['psm_00000003', ['psm_00000001']], ['psm_00000005', ['psm_00000001']]]);
 });
 

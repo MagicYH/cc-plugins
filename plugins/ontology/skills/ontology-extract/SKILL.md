@@ -1,6 +1,6 @@
 ---
 name: ontology-extract
-description: 把对话里的事实沉淀进 ontology（飞书多维表格里的人员、PSM、部署流水线、依赖资源、待办及其关系）。对话里出现已定义类型的新对象、新关系或属性变化，而且是确定的事实而不是猜测时主动使用，例如"payment.core.api 下周由李雷接手""这个服务依赖 mysql 的 payment_db""risk.gateway 已经下线了"；用户说"记一下""把这些人和 PSM 存进 ontology"时也使用。闲聊、假设、还在讨论没定下来的说法不要提取。
+description: 把对话里的事实沉淀进 ontology（飞书多维表格里的人员、PSM、部署流水线、依赖资源、待办及其关系）。对话里出现已定义类型的新对象、新关系、属性变化或已有事实不再成立（不再依赖、转给了别人、已下线），而且是确定的事实而不是猜测时主动使用，例如"payment.core.api 下周由李雷接手""这个服务依赖 mysql 的 payment_db""risk.gateway 已经下线了""payment.core.api 已经不依赖 payment_db 了"；用户说"记一下""把这些人和 PSM 存进 ontology"时也使用。闲聊、假设、还在讨论没定下来的说法不要提取。
 ---
 
 # 提取到 ontology
@@ -36,6 +36,7 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
        { "type": "owns", "from": "o2", "to": "o1", "confidence": 0.9, "evidence": "李雷是负责人" },
        { "type": "dependsOn", "from": "o1", "to": "res_p8d2q1c4", "confidence": 0.9, "evidence": "payment.core 依赖 mysql 的 payment_db" }
      ],
+     "ops": [],
      "schema_proposals": []
    }
    ```
@@ -50,6 +51,19 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
      - 新属性：`{"type": "<类型key>", "properties": {"<属性key>": {"name": "列名", "type": "text"}}}`
      - 新关系：`{"raises": {"from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM"}}`
      - 属性 type 只能是 text / number / select（要带 options）/ datetime / user / checkbox。单选新增选项不支持一键采纳，`title` 里写清楚，由用户在 `ontology.json` 里加选项后执行 `ontology provision`。
+   - **已有事实不再成立时**写进 `ops`（变更操作），不要靠新建对象或关系来覆盖：
+     ```json
+     "ops": [
+       { "op": "unlink", "type": "dependsOn", "from": "psm_k3m9x2a7", "to": "res_p8d2q1c4", "confidence": 0.9, "evidence": "payment.core.api 已经不依赖 payment_db 了" },
+       { "op": "replace", "type": "owns", "keep": { "to": "psm_k3m9x2a7" }, "new": "o4", "confidence": 0.9, "evidence": "payment.core.api 转给了李四" },
+       { "op": "set_status", "oid": "psm_x8c1v0b2", "value": "已下线", "confidence": 0.95, "evidence": "billing.legacy.api 上周已经下线了" }
+     ]
+     ```
+     - `unlink` 解除一条关系；`replace` 固定一端（`keep` 里写 `from` 或 `to`），把另一端换成 `new`，可写 `old` 只换掉其中一个，不写就换掉现有全部（负责人这类通常只有一个的关系）；`set_status` 改一个单选属性，`property` 默认 `status`。
+     - 端点写 oid 或本次 `objects` 里的 ref（例如新出现的负责人李四先放进 `objects`）。关系类型可写反向名。
+     - 变更**一律进候选**（原因「变更待确认」），不会直接执行。用户在本轮对话里明确回答了核实问题（「不是他了，转给李四了」）时，回答本身就是确认，可以紧接着 `ontology accept <候选record_id>` 执行，不用再问一遍；其余的留给 `ontology-review`。
+     - 要解除的关系不存在、状态已经是这个值时，CLI 会在 `rejected` 里说明（`not_found` / `no_change`），不用重试。
+   - 已经记过的事实再次被提到时照常写进 `objects` / `links`：CLI 会记一条「再确认」并刷新核实时间（输出里的 `reconfirmed`），这正是保持时效的方式；含糊的说法置信度压低，就不会续期。
    - 不确定格式时先加 `--dry-run` 看计划，不会写入。
 5. **处理结果**：
    - `candidates` 里的 `标识冲突`（`match` 指向的对象标识和算出的不同）、`缺唯一标识`、`人员未消歧`：不要自己改写重试，告诉用户由 `ontology-review` 处理。
@@ -58,4 +72,4 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
 
 ## 告诉用户
 
-写入后用一句话告诉用户记了什么、哪些进了候选，例如：「已记到 ontology：新建人员李雷，payment.core.api 依赖 mysql:payment_db；"李雷负责 payment.core.api" 置信度不够，进了候选，可以说"看看待确认的"处理。」没有可记的就不要调用，也不用提。
+写入后用一句话告诉用户记了什么、哪些进了候选，例如：「已记到 ontology：新建人员李雷，payment.core.api 依赖 mysql:payment_db；"李雷负责 payment.core.api" 置信度不够，进了候选，可以说"看看待确认的"处理。」变更进了候选时也说一句，例如「"payment.core.api 不再依赖 payment_db" 已记为待确认的变更」。只有再确认、没有新内容时不用提。没有可记的就不要调用，也不用提。

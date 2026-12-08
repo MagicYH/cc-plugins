@@ -8,6 +8,8 @@
     "merged_into": { "name": "合并到", "type": "text" },
     "confidence": { "name": "置信度", "type": "number" },
     "source_count": { "name": "来源数", "type": "number" },
+    "verified_at": { "name": "最后核实时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+    "link_verified": { "name": "关系核实", "type": "text" },
     "created_at": { "name": "创建时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } },
     "updated_at": { "name": "更新时间", "type": "updated_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
   },
@@ -16,9 +18,9 @@
       "name": "候选",
       "fields": {
         "summary": { "name": "摘要", "type": "text" },
-        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "对象", "hue": "Blue" }, { "name": "属性", "hue": "Purple" }, { "name": "关系", "hue": "Turquoise" }] },
+        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "对象", "hue": "Blue" }, { "name": "属性", "hue": "Purple" }, { "name": "关系", "hue": "Turquoise" }, { "name": "变更", "hue": "Orange" }] },
         "content": { "name": "内容", "type": "text" },
-        "reason": { "name": "原因", "type": "select", "multiple": false, "options": [{ "name": "低置信", "hue": "Orange" }, { "name": "疑似重复", "hue": "Red" }, { "name": "属性冲突", "hue": "Purple" }, { "name": "端点未落地", "hue": "Gray" }, { "name": "标识冲突", "hue": "Yellow" }, { "name": "缺唯一标识", "hue": "Wathet" }, { "name": "人员未消歧", "hue": "Carmine" }] },
+        "reason": { "name": "原因", "type": "select", "multiple": false, "options": [{ "name": "低置信", "hue": "Orange" }, { "name": "疑似重复", "hue": "Red" }, { "name": "属性冲突", "hue": "Purple" }, { "name": "端点未落地", "hue": "Gray" }, { "name": "标识冲突", "hue": "Yellow" }, { "name": "缺唯一标识", "hue": "Wathet" }, { "name": "人员未消歧", "hue": "Carmine" }, { "name": "变更待确认", "hue": "Orange" }] },
         "suspect": { "name": "疑似对象", "type": "text" },
         "confidence": { "name": "置信度", "type": "number" },
         "excerpt": { "name": "原文摘录", "type": "text" },
@@ -45,7 +47,7 @@
       "fields": {
         "summary": { "name": "摘要", "type": "text" },
         "oid": { "name": "oid", "type": "text" },
-        "op": { "name": "操作", "type": "select", "multiple": false, "options": [{ "name": "新建", "hue": "Green" }, { "name": "设属性", "hue": "Blue" }, { "name": "加关系", "hue": "Turquoise" }, { "name": "合并", "hue": "Purple" }, { "name": "采纳候选", "hue": "Orange" }] },
+        "op": { "name": "操作", "type": "select", "multiple": false, "options": [{ "name": "新建", "hue": "Green" }, { "name": "设属性", "hue": "Blue" }, { "name": "加关系", "hue": "Turquoise" }, { "name": "合并", "hue": "Purple" }, { "name": "采纳候选", "hue": "Orange" }, { "name": "再确认", "hue": "Wathet" }, { "name": "解除关系", "hue": "Red" }, { "name": "替换", "hue": "Yellow" }, { "name": "改状态", "hue": "Carmine" }, { "name": "人工确认", "hue": "Green" }] },
         "field": { "name": "字段", "type": "text" },
         "value": { "name": "值", "type": "text" },
         "source_kind": { "name": "来源类型", "type": "select", "multiple": false, "options": [{ "name": "对话", "hue": "Blue" }, { "name": "手工", "hue": "Gray" }] },

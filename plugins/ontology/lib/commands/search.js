@@ -64,7 +64,7 @@ export async function run(ctx, _positionals, flags) {
     const nq = normalize(q);
     objects = objects.filter((o) => [o.name, ...o.aliases].some((n) => normalize(n).includes(nq)));
   }
-  const summary = ({ oid, name, aliases, properties }) => ({ oid, name, aliases, properties });
+  const summary = (o) => ({ oid: o.oid, name: o.name, aliases: o.aliases, properties: o.properties, ...ctx.store.objectFreshness(o) });
   const results = q
     ? rankCandidates({ name: q }, objects, { min: 0, top: limit }).map((c) => ({ ...summary(c.record), score: Number(c.score.toFixed(3)) }))
     : objects.slice(0, limit).map(summary);

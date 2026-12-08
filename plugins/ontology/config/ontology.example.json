@@ -35,5 +35,10 @@
     "assignedTo":       { "from": "Todo",   "to": "Person",   "name": "处理人",     "inverse": "todos",         "inverse_name": "待办" },
     "concerns":         { "from": "Todo",   "to": "PSM",      "name": "关联PSM",    "inverse": "psmTodos",      "inverse_name": "相关待办" },
     "concernsResource": { "from": "Todo",   "to": "Resource", "name": "关联资源",   "inverse": "resourceTodos", "inverse_name": "相关待办" }
+  },
+  "freshness": {
+    "default_days": 180,
+    "types": { "Pipeline": 365 },
+    "links": { "owns": 90, "dependsOn": 180, "calls": 180, "deployedBy": 365 }
   }
 }

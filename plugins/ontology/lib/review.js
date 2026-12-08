@@ -7,14 +7,16 @@
 //   「人员未消歧」的候选要用 --open-id 指定是谁（或 --as 并入已有人员），否则不采纳。
 // - 属性候选：覆盖成候选里的新值。
 // - 关系候选：两端必须都已落地（对象候选先采纳），取并集写入。
+// - 变更候选（设计 12.2）：由 changes.js 执行解除关系、替换或改状态，溯源记对应的操作。
 // run_id 为 acc_<候选 record_id>，重跑同一个采纳是幂等的。
 
 import { OntologyError, ErrorCode } from './errors.js';
 import { planIngest, executePlan, MANUAL, REASON } from './ingest.js';
 import { keySpecOf, needsUserSearch } from './key.js';
+import { createWriter, planChange } from './changes.js';
 
 export const PENDING = '待确认';
-const KIND_ORDER = ['对象', '属性', '关系'];
+const KIND_ORDER = ['对象', '属性', '关系', '变更'];
 
 const parse = (text) => {
   try {
@@ -35,7 +37,7 @@ export async function listPending(store, runId) {
     .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || String(a.created_at).localeCompare(String(b.created_at)));
 }
 
-/** 按 record_id 取候选，缺的报 not_found；顺序按 对象 → 属性 → 关系，让端点先落地。 */
+/** 按 record_id 取候选，缺的报 not_found；顺序按 对象 → 属性 → 关系 → 变更，让端点先落地。 */
 async function loadCandidates(store, ids) {
   if (!ids.length) throw new OntologyError(ErrorCode.INVALID_ARGS, '缺少候选 record_id');
   const rows = await store.system('candidates').getMany(ids);
@@ -107,6 +109,15 @@ export async function accept(ctx, ids, { as, openId } = {}) {
     try {
       const content = parse(c.content);
       if (!content) throw new OntologyError(ErrorCode.INVALID_ARGS, `候选 ${c.record_id} 的内容不是合法 JSON`);
+      if (content.kind === 'change') {
+        if (as || openId) throw new OntologyError(ErrorCode.INVALID_ARGS, '--as、--open-id 不能用于变更候选');
+        const w = createWriter(ctx, { runId: `acc_${c.record_id}`, source: content.source?.kind ?? '对话', excerpt: c.excerpt });
+        const result = await planChange(ctx, w, content);
+        await w.flush();
+        await store.system('candidates').batchUpdate({ [c.record_id]: { status: ['已采纳'] } });
+        out.push({ record_id: c.record_id, summary: c.summary, accepted: true, result });
+        continue;
+      }
       const { input, opts } = await toIngest(ctx, c, content, { as, openId });
       const result = await executePlan(ctx, await planIngest(ctx, input, opts));
       if (result.rejected.length) {

@@ -6,6 +6,7 @@ import { createTable, CELL } from './table.js';
 import { typeOfOid } from './oid.js';
 import { stepsOf } from './schema.js';
 import { fragments, rankCandidates } from './resolve.js';
+import { parseLinkCache, linkVerifiedAt, annotate, ttlDays } from './freshness.js';
 
 export const MERGED = '已合并';
 export const ACTIVE = '有效';
@@ -42,7 +43,7 @@ export function readRow(fieldDefs, row) {
 /**
  * @param {{run: Function, config: import('./config.js').OntologyConfig, schema: object, templates: object}} ctx
  */
-export function createStore({ run, config, schema, templates }) {
+export function createStore({ run, config, schema, templates, now = Date.now }) {
   const cache = new Map();
   const table = (type) => {
     if (!cache.has(type)) cache.set(type, createTable(run, config.base_token, config.types[type]));
@@ -72,6 +73,8 @@ export function createStore({ run, config, schema, templates }) {
       merged_into: v['sys.merged_into'] || null,
       confidence: v['sys.confidence'],
       source_count: v['sys.source_count'],
+      verified_at: v['sys.verified_at'],
+      link_verified: parseLinkCache(v['sys.link_verified']),
       created_at: v['sys.created_at'],
       updated_at: v['sys.updated_at'],
       properties,
@@ -141,12 +144,20 @@ export function createStore({ run, config, schema, templates }) {
     return { rows, edges };
   }
 
-  /** 对象的全部关系：{步名: [{oid, name}]}，跳过已合并的目标。 */
+  /** 对象的核实时间和过期标注（设计 12.2）。 */
+  const objectFreshness = (obj) => annotate(obj.verified_at, ttlDays(schema, 'types', obj.type), now());
+
+  /** 一条关系（从 self 走 step 到 other）的核实时间和过期标注。 */
+  const linkFreshness = (step, self, other) => annotate(linkVerifiedAt(step, self, other), ttlDays(schema, 'links', step.linkKey), now());
+
+  /** 对象的全部关系：{步名: [{oid, name, verified_at, stale?}]}，跳过已合并的目标。 */
   async function linksOf(type, row) {
+    const self = toObject(type, row);
     const out = {};
     for (const step of stepsOf(schema, type)) {
       const { rows } = await stepRows(step, [row]);
-      out[step.step] = rows.map((r) => toObject(step.target, r)).filter(active).map((o) => ({ oid: o.oid, name: o.name }));
+      out[step.step] = rows.map((r) => toObject(step.target, r)).filter(active)
+        .map((o) => ({ oid: o.oid, name: o.name, ...linkFreshness(step, self, o) }));
     }
     return out;
   }
@@ -166,5 +177,5 @@ export function createStore({ run, config, schema, templates }) {
     return rankCandidates(query, objects, { min, top });
   }
 
-  return { table, system, readSystem, toObject, active, findByOid, findByKey, stepRows, linksOf, similar };
+  return { table, system, readSystem, toObject, active, findByOid, findByKey, stepRows, linksOf, similar, objectFreshness, linkFreshness, now };
 }

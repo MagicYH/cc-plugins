@@ -78,7 +78,9 @@ test('直接写入：新建对象、已有对象补别名和空属性、关系�
   assert.deepEqual(CELL.readLink(pay.cells['link.dependsOn']), [c.ids.db]);
 
   const prov = await c.rows('provenance');
-  assert.deepEqual(prov.map((p) => p.op).sort(), ['加关系', '加关系', '加关系', '新建', '设属性', '设属性']);
+  // payment.core.api 被再次提到、它和 payment_db 的依赖已存在：各记一条再确认
+  assert.deepEqual(prov.map((p) => p.op).sort(), ['再确认', '再确认', '加关系', '加关系', '加关系', '新建', '设属性', '设属性']);
+  assert.deepEqual(d.reconfirmed, { objects: [{ ref: 'o3', oid: 'psm_00000001', name: 'payment.core.api' }], links: [{ item: 'links[3]', type: 'dependsOn', from: 'psm_00000001', to: 'res_00000001' }] });
   assert.ok(prov.every((p) => p.mode === '自动' && p.source_kind === '对话' && p.run_id === d.run_id));
   assert.equal(prov.find((p) => p.op === '新建').excerpt, '韩梅梅负责风控网关');
 });

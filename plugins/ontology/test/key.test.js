@@ -223,15 +223,15 @@ test('provision 补「唯一标识」字段和已有单选列缺的选项，已�
   // 模拟 P4a 之前建的表：没有「唯一标识」列，「原因」没有新选项
   c.base.state.fields[psm] = c.base.state.fields[psm].filter((f) => f.name !== '唯一标识');
   const reason = c.base.state.fields[cand].find((f) => f.name === '原因');
-  reason.options = reason.options.filter((o) => !['标识冲突', '缺唯一标识', '人员未消歧'].includes(o.name));
+  reason.options = reason.options.filter((o) => !['标识冲突', '缺唯一标识', '人员未消歧', '变更待确认'].includes(o.name));
   await c.S.candidates.batchCreate([{ summary: 'x', reason: ['低置信'] }]);
 
   const { out } = await c.cli('provision');
   assert.deepEqual(out.data.created.fields, ['PSM.唯一标识']);
-  assert.deepEqual(out.data.created.options, ['候选.原因: 标识冲突、缺唯一标识、人员未消歧']);
+  assert.deepEqual(out.data.created.options, ['候选.原因: 标识冲突、缺唯一标识、人员未消歧、变更待确认']);
   const update = c.base.calls.find((a) => a[1] === '+field-update');
   assert.ok(update.includes('--yes'));
-  assert.deepEqual(JSON.parse(update[update.indexOf('--json') + 1]).options.map((o) => o.name), ['低置信', '疑似重复', '属性冲突', '端点未落地', '标识冲突', '缺唯一标识', '人员未消歧']);
+  assert.deepEqual(JSON.parse(update[update.indexOf('--json') + 1]).options.map((o) => o.name), ['低置信', '疑似重复', '属性冲突', '端点未落地', '标识冲突', '缺唯一标识', '人员未消歧', '变更待确认']);
   assert.deepEqual((await c.rows('candidates'))[0].reason, '低置信');
 
   const again = await c.cli('provision');

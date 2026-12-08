@@ -12,6 +12,8 @@
 | 「mysql:payment_db 出问题会影响谁？」 | 影响面分析：`traverse --path usedBy.calledBy`，列出依赖它的 PSM 和上游 |
 | 「risk.gateway.api 谁负责？」 | `get` 读对象，看「负责人」 |
 | 「记一下：payment.core.api 由张三负责，依赖 redis:pay_session」 | 提取并写入，写完用一句话告诉你记了什么、哪些进了候选 |
+| 「payment.core.api 已经不依赖 payment_db 了」「转给李四了」 | 记成待确认的变更（解除关系 / 替换 / 改状态），你确认后才执行 |
+| 「哪些信息过期了？」 | 列出过期和未核实的事实，逐批问你是否仍然成立 |
 | 「看看有哪些待确认的」 | 逐条列出候选，由你决定采纳、拒绝或合并 |
 | 「采纳那条新增属性的提案」 | 先给你看 `--dry-run` 预览，确认后一键采纳 |
 
@@ -82,6 +84,8 @@
 
 问「谁负责」「依赖什么」「影响哪些服务」时自动使用。Claude 先 `search`（或按唯一标识 `get --key`）找到 oid，再 `get` 或 `traverse`，回答里附上 oid 方便追问。
 
+用到的事实过期时（见下文「时效性」），Claude 照常回答，并顺带问一句「李雷负责 payment.core.api 是 129 天前确认的，现在还是他吗？」：你确认就刷新核实时间，否认或给出新情况就记成变更。
+
 ### 自动提取（`ontology-extract` 技能）
 
 - **什么时候触发**：对话里出现已定义类型的新对象、新关系或属性变化，而且是确定的事实时，Claude 主动提取；你说「记一下」也会触发。闲聊、假设、还没定下来的说法不提取。
@@ -90,7 +94,24 @@
 - **写完提示**：用一句话告诉你写进了什么、哪些进了候选。
 - **自动写入阈值**：置信度 ≥ `auto_accept_threshold`（默认 0.8）直接写入，否则进候选。改 `~/.config/ontology/config.json` 里的这个值；设为 `1` 则全部进候选、全部人工确认。
 
-以下情况进候选而不直接写：置信度低、新对象和已有对象名称或别名完全相同（疑似重复）、属性和已有值冲突、关系的端点还在候选里、新对象算不出唯一标识（缺唯一标识）、人名对不上唯一的飞书用户（人员未消歧）、提取时指定的对象和算出的标识对不上（标识冲突）。
+以下情况进候选而不直接写：置信度低、新对象和已有对象名称或别名完全相同（疑似重复）、属性和已有值冲突、关系的端点还在候选里、新对象算不出唯一标识（缺唯一标识）、人名对不上唯一的飞书用户（人员未消歧）、提取时指定的对象和算出的标识对不上（标识冲突）、已有事实的变更（变更待确认）。
+
+### 时效性
+
+只有对话一个来源时，靠「再次被提到就续期、过期了就问你」保持时效：
+
+- **核实时间**：对象有「最后核实时间」列；关系的核实时间记在 from 端对象的「关系核实」列（JSON 缓存，权威记录在溯源表）。新建、在新的对话里再次被提到（置信度 ≥ 阈值）、你确认时都会刷新；同一输入重跑不刷新，含糊的说法不续期。
+- **过期天数**：`ontology.json` 的 `freshness` 按类型和关系声明，没写的用 `default_days`。示例默认：负责人 `owns` 90 天、依赖资源和调用 180 天、流水线 365 天、其余 180 天。
+- **查询时标注**：`get`、`search`、`traverse` 的结果带 `verified_at`；过期的带 `stale: {age_days, ttl_days}`，从没核实过的带 `stale: {unverified: true}`。过期只标注、不自动删除。
+- **变更**：提取时识别「不再依赖」「转给了某人」「已下线」，写成解除关系、替换、改状态三种变更，一律进候选，`accept` 后才执行。
+- **局限**：对话里没人提到的变化发现不了，只能等它过期后被查询碰到或出现在过期清单里。
+
+```bash
+ontology check --stale [--type <类型>] [--link <关系>] [--limit 100]   # 过期和未核实的事实，以及重复的唯一标识
+ontology confirm --json '[{"oid":"psm_..."}, {"link":"owns","from":"per_...","to":"psm_..."}]'   # 你确认仍然成立
+ontology unlink --json '[{"link":"dependsOn","from":"psm_...","to":"res_..."}]'               # 你明确要求解除
+ontology check --rebuild-verified                                     # 在飞书里手改过关系后，从溯源表重建关系核实缓存
+```
 
 ### 审核候选与合并（`ontology-review` 技能）
 
@@ -98,7 +119,7 @@
 
 ```bash
 ontology review [--run <run_id>]           # 列出候选
-ontology accept <候选record_id>... [--as <oid>]   # 采纳；--as 把疑似重复的对象并入已有对象
+ontology accept <候选record_id>... [--as <oid>]   # 采纳（变更候选在此时执行）；--as 把疑似重复的对象并入已有对象
 ontology accept <候选record_id> --open-id <ou_...>  # 人员未消歧：指定是哪个人
 ontology reject <候选record_id>...          # 拒绝
 ontology merge <oid> --into <oid>           # 软合并：引用改指向保留对象，被合并的标为「已合并」，不删
@@ -143,7 +164,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 | `concerns` / `psmTodos` | 待办 → PSM | 关联PSM / 相关待办 |
 | `concernsResource` / `resourceTodos` | 待办 → 依赖资源 | 关联资源 / 相关待办 |
 
-每张对象表还有系统列：oid、唯一标识、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、创建时间、更新时间。另有三张系统表：候选、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）。
+每张对象表还有系统列：oid、唯一标识、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、最后核实时间、关系核实、创建时间、更新时间。另有三张系统表：候选、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）。
 
 ## 命令速查
 
@@ -156,17 +177,21 @@ ontology schema reject <提案record_id>...            # 拒绝
 | `schema` | 输出 schema 和每个类型上可走的关系 |
 | `schema adopt <提案record_id>... [--dry-run]` | 采纳 schema 提案 |
 | `schema reject <提案record_id>...` | 拒绝 schema 提案 |
-| `get <oid> [--provenance]` | 读对象的属性和关系；已合并的跟随到保留对象；`--provenance` 列出溯源 |
+| `get <oid> [--provenance]` | 读对象的属性和关系，带核实时间和过期标注；已合并的跟随到保留对象；`--provenance` 列出溯源 |
 | `get --key <类型>:<标识> [--provenance]` | 按唯一标识读，如 `get --key Resource:mysql:payment_db` |
 | `search --type <类型> [--q <关键词>] [--where <属性key=值,...>] [--limit 20]` | 按名称和别名搜索，按属性精确筛选 |
 | `traverse <oid> --path <步.步...> [--limit 50]` | 沿关系逐跳走，如 `usedBy.calledBy` |
 | `resolve --json '[{"type","name","aliases","properties"}]'`（或 `--file`） | 查重：先按唯一标识精确查找，命中只返回它；否则返回同类型最多 5 个相似对象和匹配分 |
-| `ingest --file <提取结果.json> [--dry-run]` | 校验、按唯一标识对齐（人名换 open_id）、查重、分流后写入并记溯源；重跑同一输入不会重复写 |
+| `ingest --file <提取结果.json> [--dry-run]` | 校验、按唯一标识对齐（人名换 open_id）、查重、分流后写入并记溯源；已存在的事实记「再确认」；`ops` 变更进候选；重跑同一输入不会重复写 |
 | `review [--run <run_id>]` | 列出待确认的候选 |
-| `accept <候选record_id>... [--as <oid>] [--open-id <ou_...>]` | 采纳候选（置信度记 1）；`--open-id` 给人员未消歧的候选指定是谁 |
+| `accept <候选record_id>... [--as <oid>] [--open-id <ou_...>]` | 采纳候选（置信度记 1；变更候选此时执行）；`--open-id` 给人员未消歧的候选指定是谁 |
 | `reject <候选record_id>...` | 拒绝候选 |
 | `merge <oid> --into <oid>` | 软合并 |
 | `proposals` | 列出待处理的 schema 提案 |
+| `check [--stale] [--type <类型>] [--link <关系>] [--limit 100]` | 列出过期和未核实的对象与关系、重复的唯一标识 |
+| `check --rebuild-verified` | 从溯源表重建「关系核实」缓存 |
+| `confirm --json '[{"oid"}, {"link","from","to"}]'` | 确认事实仍然成立，刷新核实时间 |
+| `unlink --json '[{"link","from","to"}]'` | 直接解除关系（你明确要求时） |
 
 ## 常见问题与限制
 
@@ -175,6 +200,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 - **被限流**：遇到 99991400 或 HTTP 429 时自动退避重试 3 次，仍失败会报错，稍后重试即可。
 - **单选属性新增选项**：不支持一键采纳。手动在 `ontology.json` 里给该属性加选项，再执行 `ontology provision`，会给飞书里的单选列补上同名选项（只增不删）。
 - **写入中途中断**：重跑同一输入会补齐数据，但已写入的属性和关系不会补记溯源。
+- **在飞书里手改关系**：不会更新「关系核实」缓存，手加的关系按「未核实」处理；执行 `ontology check --rebuild-verified` 可按溯源重建（重建出的时间是溯源的写入时间，精确到秒）。
 - **只用用户身份**：数据归你个人，不支持机器人身份。
 
 ## 测试

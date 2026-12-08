@@ -23,8 +23,8 @@ export async function run(ctx, positionals, flags) {
   const { type, row, object, merged_from } = flags.key !== undefined
     ? await byKey(ctx, flags.key)
     : await ctx.store.findByOid(requirePositional(positionals, 0, 'oid'));
-  const { record_id: _recordId, ...rest } = object;
-  const out = { ...rest, type_name: ctx.schema.types[type].name, links: await ctx.store.linksOf(type, row) };
+  const { record_id: _recordId, link_verified: _cache, verified_at: _verified, ...rest } = object;
+  const out = { ...rest, ...ctx.store.objectFreshness(object), type_name: ctx.schema.types[type].name, links: await ctx.store.linksOf(type, row) };
   if (merged_from.length) out.merged_from = merged_from;
   if (flags.provenance) {
     const def = ctx.templates.system.provenance.fields;

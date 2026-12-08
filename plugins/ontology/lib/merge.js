@@ -5,6 +5,8 @@
 // 2. 被合并对象自己的正向关联并入保留对象，原列清空。同表关系（calls）去掉指向自己的项。
 // 3. 名称和别名并入保留对象的别名；保留对象为空的属性用被合并对象的值补上，两边不同的进候选。
 // 4. 被合并对象「记录状态」改为已合并、「合并到」填保留对象的 oid；记一条溯源。
+// 「关系核实」缓存（设计 12.2）随关系一起搬：引用方缓存里指向被合并对象的项改指向保留对象，被合并对象自己的
+// 缓存并入保留对象；同一条关系两边都有时间时取较新的。保留对象的最后核实时间取两者较新的。
 // 中途失败时重跑同一命令即可：被合并对象在最后一步才标记为已合并，前面的步骤重跑不会重复改动。
 
 import { OntologyError, ErrorCode } from './errors.js';
@@ -13,8 +15,23 @@ import { MERGED } from './objects.js';
 import { coerceProperty, isEmptyValue, displayOf, sameValue } from './values.js';
 import { normalize } from './resolve.js';
 import { REASON, MANUAL } from './ingest.js';
+import { parseLinkCache, formatLinkCache } from './freshness.js';
 
 const unique = (ids) => [...new Set(ids)];
+const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
+
+/** 把 add 并入 base（都是 {关系key: {oid: 时间}}），oid 经 remap 换掉，remap 返回 null 的丢掉。 */
+function mergeCache(base, add, remap = (oid) => oid) {
+  const out = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, { ...v }]));
+  for (const [key, entries] of Object.entries(add)) {
+    for (const [oid, time] of Object.entries(entries)) {
+      const to = remap(oid);
+      if (!to) continue;
+      (out[key] ??= {})[to] = later(out[key][to], time);
+    }
+  }
+  return out;
+}
 
 /**
  * @param {{schema: object, store: ReturnType<import('./objects.js').createStore>}} ctx
@@ -49,6 +66,12 @@ export async function merge(ctx, loserOid, keeperOid) {
       let next = unique(CELL.readLink(r.cells[col]).map((id) => (id === L ? K : id)));
       if (def.from === type) next = next.filter((id) => id !== r.record_id);
       updates[r.record_id] = { [col]: CELL.writeLink(next) };
+      const cache = parseLinkCache(CELL.readText(r.cells['sys.link_verified']));
+      if (cache[key]?.[loserOid]) {
+        const { [key]: entries, ...rest } = cache;
+        const { [loserOid]: time, ...others } = entries;
+        updates[r.record_id]['sys.link_verified'] = formatLinkCache(mergeCache({ ...rest, [key]: others }, { [key]: { [K_OID]: time } }));
+      }
     }
     referencesUpdated += Object.keys(updates).length;
     await from.batchUpdate(updates);
@@ -70,6 +93,15 @@ export async function merge(ctx, loserOid, keeperOid) {
     keeperUpdate[col] = CELL.writeLink(next);
     loserUpdate[col] = CELL.writeLink([]);
     linksMoved[key] = next.length - keeperIds.length;
+  }
+
+  // 被合并对象自己的「关系核实」缓存并入保留对象；同表关系指向自己的项丢掉
+  const keeperCache = parseLinkCache(CELL.readText(rows.get(K)?.cells['sys.link_verified']));
+  const loserCache = parseLinkCache(CELL.readText(rows.get(L)?.cells['sys.link_verified']));
+  if (Object.keys(loserCache).length) {
+    const merged = mergeCache(keeperCache, loserCache, (oid) => (oid === loserOid || oid === K_OID ? null : oid));
+    keeperUpdate['sys.link_verified'] = formatLinkCache(merged);
+    loserUpdate['sys.link_verified'] = formatLinkCache({});
   }
 
   // 3. 别名和属性
@@ -102,6 +134,8 @@ export async function merge(ctx, loserOid, keeperOid) {
     }
   }
   keeperUpdate['sys.source_count'] = (k.source_count ?? 0) + 1;
+  const verified = later(k.verified_at, l.verified_at);
+  if (verified && verified !== k.verified_at) keeperUpdate['sys.verified_at'] = Date.parse(verified);
   keeperUpdate['sys.confidence'] = Math.max(k.confidence ?? 0, l.confidence ?? 0) || undefined;
   loserUpdate['sys.state'] = [MERGED];
   loserUpdate['sys.merged_into'] = K_OID;
