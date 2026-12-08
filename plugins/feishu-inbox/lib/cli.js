@@ -4,7 +4,7 @@ import { createLarkRunner, runRaw, larkBin } from './lark.js';
 import { configPath, requireConfig, loadTemplate, mergeSettings, TABLE_KEYS } from './config.js';
 import { createTable } from './table.js';
 
-const COMMANDS = ['init', 'inspect', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log', 'members', 'push'];
+const COMMANDS = ['init', 'inspect', 'scan', 'messages', 'profile', 'digest', 'todo', 'commit', 'log', 'members', 'push', 'ignore'];
 
 const USAGE = `feishu-inbox <命令> [参数]   （飞书调用以用户身份执行：lark-cli --as user；只有 push 以机器人身份发消息）
 
@@ -27,6 +27,9 @@ const USAGE = `feishu-inbox <命令> [参数]   （飞书调用以用户身份�
   push --chat <chat_id> --todo-id <id> --bot <app_id|open_id> --text <正文> [--send]
                                                             以机器人身份在 Bot 群 @ 一个 Bot 推进待办；默认只预演，
                                                             --send 才发送。防打扰、防循环规则在命令内强制
+  ignore add <chat_id>... | ignore remove <chat_id>... | ignore list
+                                                            群黑名单：拉黑的群不扫描、不读消息、不提取待办、不推进
+                                                            （即群组档案「是否关注」不勾选；没有档案行的群会新建一行）
   commit <chat_id> --watermark-ms MS                        推进水位线（只能往后）
   log --json <JSON>                                         写一行运行日志
 

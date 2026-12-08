@@ -15,17 +15,25 @@ export async function chatInfo(run, chatId) {
 
 /**
  * 依次从：调用方给的名字 → 群组档案表 → 飞书接口 取群名，并缓存。
+ * 档案行也缓存，`resolve.profileRow(chatId)` 复用同一次读取（没有行时为 null）。
  * @param {{run: Function, chats: ReturnType<import('./table.js').createTable>}} deps
  */
 export function createChatNameResolver({ run, chats }) {
   const cache = new Map();
-  return async (chatId, given) => {
+  const rows = new Map();
+  const profileRow = async (chatId) => {
+    if (!rows.has(chatId)) rows.set(chatId, (await chats.findBy('chat_id', chatId))[0] ?? null);
+    return rows.get(chatId);
+  };
+  const resolve = async (chatId, given) => {
     if (given) return given;
     if (cache.has(chatId)) return cache.get(chatId);
-    const rows = await chats.findBy('chat_id', chatId);
-    let name = rows[0] ? CELL.readText(rows[0].cells.name) : null;
+    const row = await profileRow(chatId);
+    let name = row ? CELL.readText(row.cells.name) : null;
     if (!name) name = (await chatInfo(run, chatId)).name;
     cache.set(chatId, name ?? null);
     return name ?? null;
   };
+  resolve.profileRow = profileRow;
+  return resolve;
 }

@@ -29,7 +29,7 @@ feishu-inbox scan [--max-chats 30] [--miss-limit 10] [--lookback-days 7] [--excl
 | --- | --- |
 | `candidates[]` | 有新消息的群：`chat_id`、`name`、`description`、`external`（外部群）、`chat_link`、`is_new`、`watermark_ms`、`since_ms`（从这个时间之后读）、`latest_ms` |
 | `scanned` | 探测过的群数 |
-| `skipped` | 群组档案里取消了「是否关注」的群 |
+| `skipped` | 已拉黑的群（群组档案里「是否关注」未勾选，见 `feishu-inbox ignore`）和默认跳过的外部群，不探测 |
 | `errors[]` | 探测失败的群和原因（常见为外部群或权限不足），不影响其他群 |
 | `stopped` | 停止原因：`miss_limit` / `max_chats` / `exhausted` |
 
