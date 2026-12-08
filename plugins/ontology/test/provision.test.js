@@ -21,7 +21,7 @@ test('matchFields 按名字对字段，报告缺失和类型冲突', () => {
   assert.equal(r.conflicts.length, 1);
 });
 
-test('init：没有 schema 时复制示例；建 5 张对象表 + 3 张系统表；跨表双向、同表单向；配置齐全', async () => {
+test('init：没有 schema 时复制示例；建 5 张对象表 + 4 张系统表；跨表双向、同表单向；配置齐全', async () => {
   const env = tempEnv(null);
   const base = fakeBase();
   const { code, out } = await runCli(['init'], env, { run: base.run });
@@ -29,7 +29,7 @@ test('init：没有 schema 时复制示例；建 5 张对象表 + 3 张系统表
   assert.equal(out.data.action, 'created');
   assert.equal(out.data.schema_created, true);
   assert.deepEqual(JSON.parse(readFileSync(env.ONTOLOGY_SCHEMA, 'utf8')), loadExampleSchema());
-  assert.deepEqual(base.state.tables.map((t) => t.name), ['人员', 'PSM', '部署流水线', '依赖资源', '待办', '候选', 'schema 提案', '溯源']);
+  assert.deepEqual(base.state.tables.map((t) => t.name), ['人员', 'PSM', '部署流水线', '依赖资源', '待办', '候选', 'schema 提案', '溯源', '问题记录']);
 
   const linkCreates = base.calls.filter((c) => c[1] === '+field-create').map((c) => JSON.parse(flag(c, '--json'))).flat().filter((d) => d.type === 'link');
   const calls = linkCreates.find((d) => d.name === '调用下游');
@@ -53,7 +53,7 @@ test('init：没有 schema 时复制示例；建 5 张对象表 + 3 张系统表
   // 再次执行：复用，不建任何东西
   const again = await runCli(['init'], env, { run: base.run });
   assert.equal(again.out.data.action, 'reused');
-  assert.deepEqual(again.out.data.created, { tables: [], fields: [] });
+  assert.deepEqual(again.out.data.created, { tables: [], fields: [], options: [] });
 });
 
 test('provision：schema 新增属性和关系后只补建缺的', async () => {
@@ -73,7 +73,7 @@ test('provision：schema 新增属性和关系后只补建缺的', async () => {
 
   const { code, out } = await runCli(['provision'], env, { run: base.run });
   assert.equal(code, 0, JSON.stringify(out));
-  assert.deepEqual(out.data.created, { tables: [], fields: ['PSM.SLA 等级', '人员.值班PSM', 'PSM.值班人'] });
+  assert.deepEqual(out.data.created, { tables: [], fields: ['PSM.SLA 等级', '人员.值班PSM', 'PSM.值班人'], options: [] });
   const config = JSON.parse(readFileSync(env.ONTOLOGY_CONFIG, 'utf8'));
   assert.ok(config.types.PSM.fields['prop.sla']);
   assert.ok(config.types.PSM.fields['link.onCallBy']);
@@ -115,5 +115,5 @@ test('init --bind：绑定已有 base；未 init 时其他命令报 not_initiali
   assert.equal(out.data.base_token, 'BascnOld');
   assert.equal(out.data.url, 'https://x.feishu.cn/base/BascnOld');
   assert.ok(!base.calls.some((c) => c[1] === '+base-create'));
-  assert.equal(base.state.tables.length, 9);
+  assert.equal(base.state.tables.length, 10);
 });

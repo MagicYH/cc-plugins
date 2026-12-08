@@ -1,4 +1,4 @@
-// 按 schema 新建或绑定多维表格：每个类型一张对象表，加候选、schema 提案、溯源三张系统表。只增不删。
+// 按 schema 新建或绑定多维表格：每个类型一张对象表，加候选、schema 提案、溯源、问题记录四张系统表。只增不删。
 //
 // 用到的命令（lark-cli 1.0.100，沿用 feishu-inbox 的实测，关联字段按 ontology 的 P0 实测）：
 // - 建 base 和首表：`base +base-create --name N --time-zone Asia/Shanghai --table-name T --fields '<字段数组>'`，
@@ -7,6 +7,8 @@
 // - 查表：`base +table-list` → data.tables = [{id, name}]；查字段：`base +field-list` → data.fields =
 //   [{id, name, type, link_table?, bidirectional?}]。
 // - 补字段：`base +field-create --base-token B --table-id T --json '<字段数组>'`。
+// - 单选列补选项：`base +field-update --base-token B --table-id T --field-id F --yes --json '<完整字段定义>'`，PUT 语义，
+//   要带上已有选项；已有记录的取值不受影响（P4a 实测）。写入不在选项里的单选值会报 800030005，所以要先补选项。
 // - 关联字段分两步：先建好所有表拿到 table_id，再建关联列。跨表关系建成双向关联
 //   {"type":"link","link_table":<to>,"bidirectional":true,"bidirectional_link_field_name":<反向名>}，
 //   飞书自动在 to 表生成反向列并双向同步；同表关系建成单向关联（同表双向不会生成反向列，P0 实测）。
@@ -40,13 +42,23 @@ export function matchFields(templateFields, existing) {
 }
 
 /**
+ * 纯函数：模板里有、已有单选列里没有的选项（只增不删，按名称比较）。
+ * @returns {object[]} 缺的选项定义
+ */
+export function missingOptions(def, existing) {
+  if (def.type !== 'select' || existing?.type !== 'select') return [];
+  const have = new Set((existing.options ?? []).map((o) => o.name));
+  return (def.options ?? []).filter((o) => !have.has(o.name));
+}
+
+/**
  * 在已有 base 里确保所有表和字段都在，缺的补建；同名不同类型报错。
  * @param {ReturnType<import('./schema.js').buildTemplates>} templates
  * @returns {Promise<{types: object, system: object, created: {tables: string[], fields: string[]}}>}
  */
 export async function ensureBase(run, baseToken, templates) {
   const base = ['--base-token', baseToken];
-  const created = { tables: [], fields: [] };
+  const created = { tables: [], fields: [], options: [] };
   let tables = (await run(['base', '+table-list', ...base])).tables ?? [];
   const fieldCache = new Map();
   const listFields = async (tableId, fresh = false) => {
@@ -70,6 +82,7 @@ export async function ensureBase(run, baseToken, templates) {
     if (first.conflicts.length) {
       throw new OntologyError(ErrorCode.CONFIG_INCOMPLETE, `「${name}」里的列不符合要求：${first.conflicts.join('；')}`);
     }
+    await ensureOptions(name, table.id, plain);
     if (!first.missing.length) return { table_id: table.id, fields: first.fields };
     await run(['base', '+field-create', ...base, '--table-id', table.id, '--json', JSON.stringify(first.missing.map((k) => plain[k]))]);
     created.fields.push(...first.missing.map((k) => `${name}.${plain[k].name}`));
@@ -78,6 +91,23 @@ export async function ensureBase(run, baseToken, templates) {
       throw new OntologyError(ErrorCode.CONFIG_INCOMPLETE, `「${name}」补建后仍缺字段：${second.missing.map((k) => plain[k].name).join('、')}`);
     }
     return { table_id: table.id, fields: second.fields };
+  }
+
+  /** 已有单选列缺的选项补上：带上已有选项整列更新。 */
+  async function ensureOptions(name, tableId, plain) {
+    const fields = await listFields(tableId);
+    let changed = false;
+    for (const def of Object.values(plain)) {
+      const found = fields.find((f) => f.name === def.name);
+      const missing = missingOptions(def, found);
+      if (!missing.length) continue;
+      const options = [...found.options.map(({ name: n, hue }) => ({ name: n, ...(hue ? { hue } : {}) })), ...missing];
+      await run(['base', '+field-update', ...base, '--table-id', tableId, '--field-id', found.id, '--yes', '--json',
+        JSON.stringify({ name: def.name, type: 'select', multiple: found.multiple ?? def.multiple ?? false, options })]);
+      created.options.push(`${name}.${def.name}: ${missing.map((o) => o.name).join('、')}`);
+      changed = true;
+    }
+    if (changed) await listFields(tableId, true);
   }
 
   const types = {};

@@ -6,6 +6,13 @@ import { main } from '../lib/cli.js';
 import { loadExampleSchema } from '../lib/config.js';
 import { createTable } from '../lib/table.js';
 
+/** 假通讯录：飞书用户搜索按姓名子串命中。 */
+export const PEOPLE = [
+  { open_id: 'ou_li', localized_name: '李雷', department: '支付', enterprise_email: 'lilei@example.com', has_chatted: true },
+  { open_id: 'ou_han', localized_name: '韩梅梅', department: '风控', enterprise_email: 'hanmeimei@example.com', has_chatted: true },
+  { open_id: 'ou_wang', localized_name: '王五', department: '账务', enterprise_email: 'wangwu@example.com', has_chatted: false },
+];
+
 /** 取某个 flag 的值。 */
 export function flag(args, name) {
   const i = args.indexOf(name);
@@ -30,7 +37,8 @@ function matchCondition(cell, op, value) {
  */
 export function fakeBase() {
   const calls = [];
-  const state = { tables: [], fields: {}, records: {}, seq: 0 };
+  // people：飞书用户搜索的假通讯录 [{open_id, localized_name, department, enterprise_email, has_chatted}]
+  const state = { tables: [], fields: {}, records: {}, seq: 0, people: [], peopleError: null };
   const nextId = (p) => `${p}${++state.seq}`;
   const addTable = (name, defs) => {
     const id = nextId('tbl');
@@ -43,6 +51,7 @@ export function fakeBase() {
   function addFields(tid, defs) {
     for (const d of defs) {
       const f = { id: nextId('fld'), name: d.name, type: d.type };
+      if (d.type === 'select') Object.assign(f, { multiple: !!d.multiple, options: d.options ?? [] });
       if (d.type === 'link') {
         f.link_table = d.link_table;
         f.bidirectional = !!d.bidirectional;
@@ -88,6 +97,14 @@ export function fakeBase() {
   const run = async (args) => {
     calls.push(args);
     const tid = flag(args, '--table-id');
+    if (args[0] === 'contact' && args[1] === '+search-user') {
+      if (state.peopleError) return new Error(state.peopleError);
+      const queries = flag(args, '--queries').split(',');
+      return {
+        users: queries.flatMap((q) => state.people.filter((u) => u.localized_name.includes(q)).map((u) => ({ ...u, matched_query: q }))),
+        queries: queries.map((q) => ({ query: q, has_more: false })),
+      };
+    }
     switch (args[1]) {
       case '+base-create':
         addTable(flag(args, '--table-name'), JSON.parse(flag(args, '--fields')));
@@ -102,6 +119,13 @@ export function fakeBase() {
       case '+field-create':
         addFields(tid, JSON.parse(flag(args, '--json')));
         return {};
+      case '+field-update': {
+        const f = fieldById(tid, flag(args, '--field-id'));
+        const def = JSON.parse(flag(args, '--json'));
+        if (!f || f.type !== def.type) throw new Error('fake base: +field-update 只支持同类型更新');
+        Object.assign(f, { name: def.name, multiple: !!def.multiple, options: def.options });
+        return { field: f };
+      }
       case '+record-list': {
         const filter = flag(args, '--filter-json') ? JSON.parse(flag(args, '--filter-json')) : null;
         let recs = state.records[tid];

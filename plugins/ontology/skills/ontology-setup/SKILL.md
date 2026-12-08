@@ -15,7 +15,7 @@ description: 初始化或更新 ontology 用的飞书多维表格：首次使用
 
 1. **首次使用**：`ontology init`。
    - 没有 `~/.config/ontology/ontology.json` 时会复制插件自带的示例 schema（人员 / PSM / 部署流水线 / 依赖资源 / 待办），`schema_created` 为 true。
-   - 新建多维表格（`action: created`），建 5 张对象表和 候选 / schema 提案 / 溯源 3 张系统表，配置写入 `~/.config/ontology/config.json`。把 `data.url` 告诉用户。
+   - 新建多维表格（`action: created`），建 5 张对象表和 候选 / schema 提案 / 溯源 / 问题记录 4 张系统表，配置写入 `~/.config/ontology/config.json`。把 `data.url` 告诉用户。
    - 本地已有配置时复用原表格（`action: reused`），不会重复新建。
 2. **用户已有 ontology 表格**（换机器、云端容器里配置丢了）：`ontology init --bind <表格链接>`（`action: bound`），按 schema 补齐缺的表和列。
 3. **schema 改过后**（用户明确要求改 `ontology.json`）：先改文件，再 `ontology provision`，`data.created` 列出新建的表和列。只增不删：删掉的类型、属性、关系，表格里的列会保留，需要用户在飞书里手动删。

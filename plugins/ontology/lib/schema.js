@@ -8,6 +8,8 @@
 //   反向（calledBy）由 CLI 在正向列上用 intersects 筛选。
 
 import { OntologyError, ErrorCode } from './errors.js';
+import { validateKeySpec } from './key.js';
+import { validateFreshness } from './freshness.js';
 
 const PROP_TYPES = ['text', 'number', 'select', 'datetime', 'user', 'checkbox'];
 const KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
@@ -73,6 +75,12 @@ export function validateSchema(schema, system) {
     if (columns[l.from] && nonEmpty(l.name)) columns[l.from].push(l.name);
     if (l.from !== l.to && columns[l.to] && nonEmpty(l.inverse_name)) columns[l.to].push(l.inverse_name);
   }
+
+  for (const [key, t] of Object.entries(types)) {
+    if (isObject(t) && t.key !== undefined) problems.push(...validateKeySpec(schema, key, t.key));
+  }
+
+  problems.push(...validateFreshness(schema));
 
   for (const [key, names] of Object.entries(columns)) {
     const seen = new Set();

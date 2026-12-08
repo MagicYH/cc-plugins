@@ -19,7 +19,7 @@ import { validateSchema, buildTemplates } from './schema.js';
  * @property {string|null} url
  * @property {number} auto_accept_threshold
  * @property {Record<string, TableConfig>} types   类型 key → 对象表
- * @property {Record<string, TableConfig>} system  candidates / proposals / provenance
+ * @property {Record<string, TableConfig>} system  candidates / proposals / provenance / questions
  */
 
 export const DEFAULT_THRESHOLD = 0.8;

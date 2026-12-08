@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { CELL } from '../lib/table.js';
 import { readRow } from '../lib/objects.js';
 import { loadSystemTemplate } from '../lib/config.js';
-import { initBase, writeTemp, runCli } from './helpers.js';
+import { initBase, writeTemp, runCli, PEOPLE } from './helpers.js';
 
 const SYSTEM = loadSystemTemplate().tables;
 const OK = ['有效'];
@@ -12,11 +12,12 @@ const OK = ['有效'];
 async function setup() {
   const ctx = await initBase();
   const { T } = ctx;
-  const [li] = await T.Person.batchCreate([{ 'sys.name': '李雷', 'sys.oid': 'per_00000001', 'sys.state': OK, 'sys.source_count': 1, 'sys.confidence': 0.9 }]);
-  const [db] = await T.Resource.batchCreate([{ 'sys.name': 'mysql:payment_db', 'sys.oid': 'res_00000001', 'sys.state': OK }]);
+  ctx.base.state.people.push(...PEOPLE);
+  const [li] = await T.Person.batchCreate([{ 'sys.name': '李雷', 'sys.oid': 'per_00000001', 'sys.key': 'ou_li', 'prop.feishu_user': [{ id: 'ou_li' }], 'sys.state': OK, 'sys.source_count': 1, 'sys.confidence': 0.9 }]);
+  const [db] = await T.Resource.batchCreate([{ 'sys.name': 'mysql:payment_db', 'sys.oid': 'res_00000001', 'sys.key': 'mysql:payment_db', 'sys.state': OK }]);
   const [pay, risk] = await T.PSM.batchCreate([
-    { 'sys.name': 'payment.core.api', 'sys.oid': 'psm_00000001', 'sys.state': OK, 'sys.aliases': 'payment.core', 'prop.status': ['在线'], 'prop.kind': ['RPC'], 'sys.source_count': 1, 'sys.confidence': 0.9 },
-    { 'sys.name': 'risk.gateway.api', 'sys.oid': 'psm_00000002', 'sys.state': OK, 'prop.status': ['在线'] },
+    { 'sys.name': 'payment.core.api', 'sys.oid': 'psm_00000001', 'sys.key': 'payment.core.api', 'sys.state': OK, 'sys.aliases': 'payment.core', 'prop.status': ['在线'], 'prop.kind': ['RPC'], 'sys.source_count': 1, 'sys.confidence': 0.9 },
+    { 'sys.name': 'risk.gateway.api', 'sys.oid': 'psm_00000002', 'sys.key': 'risk.gateway.api', 'sys.state': OK, 'prop.status': ['在线'] },
   ]);
   await T.PSM.batchUpdate({ [pay]: { 'link.dependsOn': CELL.writeLink([db]) } });
   ctx.ids = { li, db, pay, risk };
@@ -77,25 +78,24 @@ test('直接写入：新建对象、已有对象补别名和空属性、关系�
   assert.deepEqual(CELL.readLink(pay.cells['link.dependsOn']), [c.ids.db]);
 
   const prov = await c.rows('provenance');
-  assert.deepEqual(prov.map((p) => p.op).sort(), ['加关系', '加关系', '加关系', '新建', '设属性', '设属性']);
+  // payment.core.api 被再次提到、它和 payment_db 的依赖已存在：各记一条再确认
+  assert.deepEqual(prov.map((p) => p.op).sort(), ['再确认', '再确认', '加关系', '加关系', '加关系', '新建', '设属性', '设属性']);
+  assert.deepEqual(d.reconfirmed, { objects: [{ ref: 'o3', oid: 'psm_00000001', name: 'payment.core.api' }], links: [{ item: 'links[3]', type: 'dependsOn', from: 'psm_00000001', to: 'res_00000001' }] });
   assert.ok(prov.every((p) => p.mode === '自动' && p.source_kind === '对话' && p.run_id === d.run_id));
   assert.equal(prov.find((p) => p.op === '新建').excerpt, '韩梅梅负责风控网关');
 });
 
-test('强制进候选：标了 new 但名称或别名和已有对象完全相同', async () => {
+test('强制进候选：标了 new、标识没命中，但名称或别名和已有对象完全相同', async () => {
   const c = await setup();
   const { out } = await c.ingest({
-    objects: [
-      { ref: 'a', type: 'Person', name: '李雷', match: 'new', confidence: 0.9 },
-      { ref: 'b', type: 'PSM', name: 'Payment.Core', match: 'new', confidence: 0.9 },
-    ],
+    objects: [{ ref: 'b', type: 'PSM', name: 'Payment.Core', match: 'new', confidence: 0.9 }],
   });
-  assert.deepEqual(out.data.candidates.map((x) => [x.item, x.reason, x.suspect]), [['a', '疑似重复', 'per_00000001'], ['b', '疑似重复', 'psm_00000001']]);
-  assert.equal((await c.T.Person.list()).length, 1);
+  assert.deepEqual(out.data.candidates.map((x) => [x.item, x.reason, x.suspect]), [['b', '疑似重复', 'psm_00000001']]);
+  assert.equal((await c.T.PSM.list()).length, 2);
   const [cand] = await c.rows('candidates');
   assert.equal(cand.status, '待确认');
   assert.equal(cand.kind, '对象');
-  assert.match(JSON.parse(cand.content).oid, /^per_/);
+  assert.match(JSON.parse(cand.content).oid, /^psm_/);
 });
 
 test('低置信：对象和关系都进候选，不写对象表', async () => {
