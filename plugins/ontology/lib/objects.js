@@ -1,5 +1,5 @@
 // 对象表的读取：原始行 → 对象视图，按 oid 或唯一标识查对象（跟随「合并到」），批量取关系两端的名称，按名称查相似对象；
-// 以及三张系统表（候选、schema 提案、溯源）的读写入口。
+// 以及四张系统表（候选、schema 提案、溯源、问题记录）的读写入口。
 
 import { OntologyError, ErrorCode } from './errors.js';
 import { createTable, CELL } from './table.js';
@@ -49,7 +49,7 @@ export function createStore({ run, config, schema, templates, now = Date.now }) 
     if (!cache.has(type)) cache.set(type, createTable(run, config.base_token, config.types[type]));
     return cache.get(type);
   };
-  /** 系统表：candidates / proposals / provenance。 */
+  /** 系统表：candidates / proposals / provenance / questions。 */
   const system = (key) => {
     if (!cache.has(`system.${key}`)) cache.set(`system.${key}`, createTable(run, config.base_token, config.system[key]));
     return cache.get(`system.${key}`);

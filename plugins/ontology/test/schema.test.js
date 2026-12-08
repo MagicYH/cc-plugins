@@ -56,7 +56,7 @@ test('buildTemplates：主字段在首位；跨表双向、同表单向；反向
   assert.deepEqual(t.objects.PSM.reverse.map((r) => r.key).sort(), ['link.ownedBy', 'link.psmTodos']);
   assert.ok(!t.objects.PSM.keys.includes('link.calledBy'));
   assert.ok(t.objects.PSM.keys.includes('link.calls'));
-  assert.deepEqual(Object.keys(t.system), ['candidates', 'proposals', 'provenance']);
+  assert.deepEqual(Object.keys(t.system), ['candidates', 'proposals', 'provenance', 'questions']);
 });
 
 test('stepsOf / resolveStep：正向、跨表反向、同表反向', () => {

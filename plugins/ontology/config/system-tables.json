@@ -58,6 +58,20 @@
         "run_id": { "name": "run_id", "type": "text" },
         "time": { "name": "时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
       }
+    },
+    "questions": {
+      "name": "问题记录",
+      "fields": {
+        "question": { "name": "问题", "type": "text" },
+        "path": { "name": "查询路径", "type": "text" },
+        "result": { "name": "结果", "type": "select", "multiple": false, "options": [{ "name": "已回答", "hue": "Green" }, { "name": "部分回答", "hue": "Yellow" }, { "name": "无法回答", "hue": "Red" }] },
+        "gap_kind": { "name": "缺口类型", "type": "select", "multiple": false, "options": [{ "name": "缺类型", "hue": "Blue" }, { "name": "缺关系", "hue": "Turquoise" }, { "name": "缺数据", "hue": "Orange" }] },
+        "gap": { "name": "缺口说明", "type": "text" },
+        "group": { "name": "缺口分组", "type": "text" },
+        "objects": { "name": "涉及对象", "type": "text" },
+        "status": { "name": "处理状态", "type": "select", "multiple": false, "options": [{ "name": "待处理", "hue": "Blue" }, { "name": "已转提案", "hue": "Purple" }, { "name": "已补充", "hue": "Green" }, { "name": "已忽略", "hue": "Gray" }] },
+        "asked_at": { "name": "提问时间", "type": "created_at", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
     }
   }
 }

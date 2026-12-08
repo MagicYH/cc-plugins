@@ -35,8 +35,31 @@ description: 查询 ontology（飞书多维表格里的人员、PSM、部署流�
   - 否认或给出新情况（「不是了，转给李四了」）→ 按 `ontology-extract` 的变更操作（`ops`）写入。
 - 用户没理会这个问题就算了，不要追问。
 
+## 记录问题
+
+每回答完一个用户问题（核实时间的追问、用户对核实问题的回答不算），调用一次 `ontology log-question`，用来统计 ontology 答不上来的问题：
+
+```bash
+ontology log-question --json '{
+  "question": "mysql:payment_db 出问题会影响哪些服务？",
+  "path": ["get --key Resource:mysql:payment_db", "traverse res_p8d2q1c4 --path usedBy.calledBy"],
+  "result": "部分回答",
+  "gap": {"kind": "缺数据", "oid": "psm_k3m9x2a7", "field": "calledBy", "note": "payment.core.api 没有登记上游"},
+  "objects": ["res_p8d2q1c4", "psm_k3m9x2a7"]
+}'
+```
+
+- `question` 写用户原话；`path` 写用到的命令，一条一项；`objects` 写涉及的 oid。只记这些，不记对话里的其他内容。
+- `result`：已回答 / 部分回答 / 无法回答。如实填，查不全就是「部分回答」。
+- 没答全时 `gap` 必填，选主要的一个缺口，其余写进 `gap.note`：
+  - 缺类型：ontology 里没有这类东西，`{"kind": "缺类型", "hint": "告警"}`
+  - 缺关系：类型有、但没有这种关系（缺属性也记这一类，hint 写属性名），`{"kind": "缺关系", "from": "PSM", "to": "Alert", "hint": "触发告警"}`；`from`、`to` 用类型 key，新类型用你起的 key
+  - 缺数据：schema 里有这个关系或属性，但这个对象上是空的，`{"kind": "缺数据", "oid": "psm_...", "field": "calledBy"}`；`field` 用步名或属性 key
+- 已回答时不要填 `gap`。
+- 记录失败（报错）不影响回答，不用告诉用户，也不要重试。
+
 ## 回答
 
 - 结论先行，附上对象的 oid，方便用户追问。
 - 查不到就直说没查到，不要编；ontology 里只有记录过的事实，可能不全。
-- 除了用户明确回答核实问题时的 `confirm`，不要在查询时写入或修改数据。
+- 除了用户明确回答核实问题时的 `confirm` 和每个问题的 `log-question`，不要在查询时写入或修改数据。

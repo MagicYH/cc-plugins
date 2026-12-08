@@ -438,7 +438,7 @@ plugins/ontology/
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进（**已完成**） | proposals、schema adopt / reject、setup 和 review 技能 | 采纳一条「新属性」提案后，字段自动建好 |
-| P4 质量底座（P4a、P4b **已完成**） | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
+| P4 质量底座（**已完成**） | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
 | P5 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P6 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
@@ -602,10 +602,10 @@ ontology log-question --json '{
 ```
 
 - `result`：已回答 / 部分回答 / 无法回答。
-- `gap.kind`：缺类型（`{"kind": "缺类型", "hint": "告警"}`）、缺关系（`{"kind": "缺关系", "from": "PSM", "to": "Alert", "hint": "触发告警"}`）、缺数据（`{"kind": "缺数据", "oid", "field"}`）；已回答时省略。
+- `gap.kind`：缺类型（`{"kind": "缺类型", "hint": "告警"}`）、缺关系（`{"kind": "缺关系", "from": "PSM", "to": "Alert", "hint": "触发告警"}`，缺属性也记这一类，hint 写属性名）、缺数据（`{"kind": "缺数据", "oid", "field"}`）；已回答时省略。分组键里的 hint 先归一化（同 5.1），「触发告警」「触发 告警」归为一组。
 - 每次多一次飞书调用（约 1 秒）。
 
-**汇总**：`ontology gaps [--since 30d] [--min 2]` 读结果不是「已回答」、处理状态为「待处理」的记录，按缺口分组（缺类型按 `hint`，缺关系按 `from`/`to`/`hint`，缺数据按 `oid`+`field`），按出现次数排序，每组附几条原问题：
+**汇总**：`ontology gaps [--since 30d] [--min 1]` 读结果不是「已回答」、处理状态为「待处理」的记录，按缺口分组（缺类型按 `hint`，缺关系按 `from`/`to`/`hint`，缺数据按 `oid`+`field`），按出现次数排序，每组附几条原问题：
 
 ```json
 { "ok": true, "data": { "groups": [
@@ -619,6 +619,14 @@ ontology log-question --json '{
 
 - 缺类型、缺关系：`ontology gaps propose --json '[{"group": "...", "kind": "新关系", "definition": {...}, "reason": "..."}]'` 把组转成 schema 提案（定义由 Claude 起草，例子是原问题，出现次数是组的计数），记录的处理状态改为「已转提案」。之后照常走 `schema adopt --dry-run` 给用户确认。
 - 缺数据：技能把组列成「待补充」，在对话里问用户（「payment.core.api 的上游有哪些？」），回答按提取流程写入；补上后 `ontology gaps resolve <记录>... --status 已补充`。用户说不需要的记「已忽略」。
+
+P4c 实现说明（2026-12-08 实测）：
+
+- `log-question` 校验失败不调用飞书；通过时只调一次 `+record-batch-create`，实测每条约 2 秒（含进程启动）。
+- `gaps propose` 的输入是 `[{"group", "kind", "title", "definition", "reason"}]`：`definition` 先用 `schema adopt` 的同一套解析校验，保证生成的提案能被采纳；一组可以拆成几条提案（如新类型和引用它的新关系）。不给 `title` 时用「<种类> <分组键>」。缺数据的组、不存在或已处理的组逐项报错，不影响其他项。提案的「例子」每行带 `[q:<问题记录 record_id>]`，先写提案再改记录状态，中途失败重跑不重复计数。
+- `gaps --since` 按「提问时间」（创建时间）过滤，支持 `30d`、`12h` 或日期。
+- 真实环境：`provision` 新建「问题记录」表；记 3 条同类缺关系 + 1 条缺数据 + 1 条已回答后，`gaps` 合成两组（3、1），`--since 1h --min 2` 只剩缺关系组；`gaps propose` 一组拆成新类型和新关系两条提案（出现次数各 3，约 11 秒），`schema adopt --dry-run` 解析出 `types.Alert`、`links.raises`；缺数据组被拦下；`gaps resolve --status 已补充` 后无待处理组。
+- 端到端冒烟（正式表格，单位秒）：schema 0.1、resolve 6.2、ingest（3 个对象 + 3 条关系 + 1 个人员候选）33.8、get --key 6.1、search 1.8、traverse 两跳 4.5、review 1.5、accept（人员 --open-id + 关系）30.3、check --stale 7.6、log-question 2.0、gaps 1.5。验证后 9 张表都回到 0 行。
 
 ### 12.4 写入规则新增
 
@@ -690,7 +698,7 @@ ontology log-question --json '{
 |---|---|---|
 | P4a 唯一标识（**已完成**） | `key` 配置、标识计算和归一化、resolve 和 ingest 按标识对齐、人员搜索、`get --key`、provision 补字段和单选选项 | 同一资源用「payment_db」「mysql 的 payment_db」两种说法提取两次，只有一个对象；人员同名进候选，`accept --open-id` 写入正确 |
 | P4b 时效性（**已完成**） | 核实时间和关系核实缓存、再确认、`freshness`、查询标注、`ops` 和变更候选、`check --stale`、`confirm`、`unlink` | 新 run 再次提到已有关系时刷新时间，同 run 重跑不变；把 `owns` 过期天数调成 0 后，`get` 标出 stale；`replace` 候选采纳后负责人被换掉，反向列同步 |
-| P4c 问题采集 | 问题记录表、`log-question`、`gaps`、`gaps propose`、`gaps resolve`、技能改动 | 记 3 条同类「缺关系」问题后，`gaps` 合成一组，`gaps propose` 生成的提案能被 `schema adopt --dry-run` 解析 |
+| P4c 问题采集（**已完成**） | 问题记录表、`log-question`、`gaps`、`gaps propose`、`gaps resolve`、技能改动 | 记 3 条同类「缺关系」问题后，`gaps` 合成一组，`gaps propose` 生成的提案能被 `schema adopt --dry-run` 解析 |
 
 ### 12.8 风险
 

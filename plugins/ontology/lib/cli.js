@@ -4,7 +4,7 @@ import { createLarkRunner, larkBin } from './lark.js';
 import { configPath, schemaPath, readConfig, requireConfig, loadSystemTemplate, loadSchema } from './config.js';
 import { createStore } from './objects.js';
 
-const COMMANDS = ['init', 'provision', 'schema', 'get', 'search', 'traverse', 'resolve', 'ingest', 'review', 'accept', 'reject', 'merge', 'proposals', 'check', 'confirm', 'unlink'];
+const COMMANDS = ['init', 'provision', 'schema', 'get', 'search', 'traverse', 'resolve', 'ingest', 'review', 'accept', 'reject', 'merge', 'proposals', 'check', 'confirm', 'unlink', 'log-question', 'gaps'];
 
 const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行：lark-cli --as user）
 
@@ -42,6 +42,15 @@ const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行
                                               用户确认事实仍然成立：刷新核实时间，记「人工确认」溯源
   unlink --json '[{"link":...,"from":...,"to":...}]'
                                               用户明确要求解除的关系：直接解除，记「解除关系」溯源
+  log-question --json '{"question","path","result","gap","objects"}'
+                                              记一条问题记录（result：已回答 / 部分回答 / 无法回答；没答全时 gap 必填：
+                                              缺类型 {hint} / 缺关系 {from,to,hint} / 缺数据 {oid,field}）；只写一行，不读表
+  gaps [--since 30d] [--min 1]                  汇总待处理的缺口：按分组归并，出现次数多的在前，每组附几条原问题
+  gaps propose --json '[{"group","kind","title","definition","reason"}]'
+                                              把缺类型或缺关系的组转成 schema 提案（出现次数加上组里的问题数），
+                                              这些问题记录改为已转提案
+  gaps resolve <记录record_id>... --status 已补充|已忽略
+                                              缺数据补上后标记已补充，用户说不需要的标记已忽略
 
 环境变量：ONTOLOGY_SCHEMA（schema 路径，默认 ~/.config/ontology/ontology.json）、
           ONTOLOGY_CONFIG（配置路径，默认 ~/.config/ontology/config.json）、ONTOLOGY_LARK_BIN（lark-cli 路径）`;

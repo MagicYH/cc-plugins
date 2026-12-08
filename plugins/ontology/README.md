@@ -16,6 +16,7 @@
 | 「哪些信息过期了？」 | 列出过期和未核实的事实，逐批问你是否仍然成立 |
 | 「看看有哪些待确认的」 | 逐条列出候选，由你决定采纳、拒绝或合并 |
 | 「采纳那条新增属性的提案」 | 先给你看 `--dry-run` 预览，确认后一键采纳 |
+| 「ontology 哪些问题答不上来？」 | 汇总查询时答不上来的问题：缺类型或关系的起草 schema 提案，缺数据的在对话里问你补 |
 
 ## 安装
 
@@ -127,6 +128,18 @@ ontology merge <oid> --into <oid>           # 软合并：引用改指向保留�
 
 Claude 不会替你批量采纳。也可以直接在飞书表格里改数据，手动修改视为人工确认。
 
+### 问题采集
+
+每回答完一个问题，Claude 会往「问题记录」表写一行：问题原话、用到的查询、结果（已回答 / 部分回答 / 无法回答）和主要缺口（缺类型 / 缺关系 / 缺数据），只记这些，不记对话里的其他内容。每个问题多一次飞书调用（约 1 秒），记录失败不影响回答。
+
+```bash
+ontology gaps --since 30d --min 2                              # 汇总待处理的缺口，出现次数多的在前
+ontology gaps propose --json '[{"group","kind","title","definition"}]'   # 缺类型或关系的组转成 schema 提案
+ontology gaps resolve <记录record_id>... --status 已补充            # 缺数据补上后标记；不需要的用 已忽略
+```
+
+缺类型或关系的组，由 Claude 起草定义、你同意后转成 schema 提案（出现次数等于问题数），再照下面的流程采纳；缺数据的组，Claude 在对话里问你，回答按提取流程写入。
+
 ### schema 提案
 
 提取到 schema 里没有的类型、属性或关系时，Claude 不会自己建，而是写进「schema 提案」表，同一提案再出现时次数加 1。
@@ -164,7 +177,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 | `concerns` / `psmTodos` | 待办 → PSM | 关联PSM / 相关待办 |
 | `concernsResource` / `resourceTodos` | 待办 → 依赖资源 | 关联资源 / 相关待办 |
 
-每张对象表还有系统列：oid、唯一标识、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、最后核实时间、关系核实、创建时间、更新时间。另有三张系统表：候选、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）。
+每张对象表还有系统列：oid、唯一标识、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、最后核实时间、关系核实、创建时间、更新时间。另有四张系统表：候选、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）、问题记录（查询时答不上来的问题和缺口）。
 
 ## 命令速查
 
@@ -192,6 +205,10 @@ ontology schema reject <提案record_id>...            # 拒绝
 | `check --rebuild-verified` | 从溯源表重建「关系核实」缓存 |
 | `confirm --json '[{"oid"}, {"link","from","to"}]'` | 确认事实仍然成立，刷新核实时间 |
 | `unlink --json '[{"link","from","to"}]'` | 直接解除关系（你明确要求时） |
+| `log-question --json '{"question","path","result","gap","objects"}'` | 写一条问题记录（只写一行，不读表） |
+| `gaps [--since 30d] [--min 1]` | 汇总待处理的缺口 |
+| `gaps propose --json '[{"group","kind","title","definition","reason"}]'` | 缺类型或关系的组转成 schema 提案 |
+| `gaps resolve <记录record_id>... --status 已补充\|已忽略` | 标记缺口已处理 |
 
 ## 常见问题与限制
 

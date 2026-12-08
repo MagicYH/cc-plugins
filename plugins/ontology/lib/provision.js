@@ -1,4 +1,4 @@
-// 按 schema 新建或绑定多维表格：每个类型一张对象表，加候选、schema 提案、溯源三张系统表。只增不删。
+// 按 schema 新建或绑定多维表格：每个类型一张对象表，加候选、schema 提案、溯源、问题记录四张系统表。只增不删。
 //
 // 用到的命令（lark-cli 1.0.100，沿用 feishu-inbox 的实测，关联字段按 ontology 的 P0 实测）：
 // - 建 base 和首表：`base +base-create --name N --time-zone Asia/Shanghai --table-name T --fields '<字段数组>'`，
