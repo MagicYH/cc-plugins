@@ -129,13 +129,13 @@ test('正文：加 @、标记和结尾提示；拒绝自带 @、空和超长', (
 });
 
 test('todo add 写入执行方和判定理由，非法值报错', () => {
-  const todo = validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: '跑回归', executor: 'bot', executor_reason: 'Bot 能完成' });
+  const todo = validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: '跑回归', owner_basis: '等我决策', executor: 'bot', executor_reason: 'Bot 能完成' });
   assert.equal(todo.executor, 'Bot');
   const values = todoValues(todo, { chatName: '群', now: 1 });
   assert.deepEqual(values.executor, ['Bot']);
   assert.equal(values.executor_reason, 'Bot 能完成');
-  assert.equal(todoValues(validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: 't' }), { now: 1 }).executor, undefined);
-  assert.throws(() => validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: 't', executor: '机器' }), { code: 'invalid_args' });
+  assert.equal(todoValues(validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: 't', owner_basis: '@我请求' }), { now: 1 }).executor, undefined);
+  assert.throws(() => validateTodo({ chat_id: 'oc_1', message_id: 'om_1', title: 't', owner_basis: '@我请求', executor: '机器' }), { code: 'invalid_args' });
 });
 
 // ---- 命令 ----
