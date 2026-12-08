@@ -10,6 +10,8 @@
 4. **提取只在值得的时候触发**：由技能描述引导 Claude 在对话里出现可沉淀的事实时主动调用，也支持显式命令；数据来源只限对话和用户的显式要求，暂不接其他来源。每次写入后用一句话告诉用户记了什么。**不在每轮 Stop 钩子里跑**，理由见 4.1 节。
 5. **管理靠规则兜底**：查重时同时比对名称和别名；合并采用软合并，不删记录；每次写入都在「溯源」表记下来源和原文。提取过程不能自己新建类型或属性，只能写进「schema 提案」表，由人决定是否采纳。
 
+P4「质量底座」在此基础上补三项：每个类型有唯一标识，写入按标识对齐；每条事实记最后核实时间，过期的标注并顺带向用户核实，变更和删除能表达；记录用户实际问了什么、哪些答不上来，用来驱动补 schema 和补数据。设计见第 12 节。
+
 第一期只做对象、关系、提取和管理，Action（带校验的业务操作）放到二期。实现沿用仓库的现有约定：Node >= 20 ESM、零依赖、node:test，通过 lark-cli 以用户身份（`--as user`）访问飞书。飞书访问层复用 feishu-inbox 的 `lib/lark.js` 和 `lib/table.js`，建表复用 `lib/provision.js` 的「缺什么补什么」逻辑。
 
 ```mermaid
@@ -128,6 +130,8 @@ sequenceDiagram
 | 超出 schema | 类型、属性或关系不在 `ontology.json` 里，或单选值不在选项里 | 拒绝写入这一项（只拒绝出问题的属性，对象其余部分照常写入；端点本身被拒绝的关系也拒绝，返回 `endpoint_rejected`） | 返回 `schema_violation`；Claude 应改写成 `schema_proposals` 项 |
 | schema 提案 | 输入里带 `schema_proposals` | 写进提案表，状态为「待处理」 | 不改 schema，也不建字段 |
 
+P4 在这张表上新增「唯一标识命中」「标识冲突」「缺唯一标识」「再确认」「变更操作」五种情况，并收窄「强制进候选」的适用范围，见 12.4。
+
 属性只填空不覆盖，关系只增不删。关系类型也可以写反向名（如 `ownedBy`），CLI 换成正向关系并交换两端。关联单元格的写入是整列覆盖（P0 实测），所以加关系时 CLI 先读出当前列表、取并集再写回。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
 
 ## 5. 管理：查重、合并、溯源
@@ -141,7 +145,7 @@ sequenceDiagram
 3. **相似匹配**：字符二元组的 Jaccard 相似度，例如「paymentcore」和「paymentcoreapi」的二元组分别是 10 个和 13 个，共有 10 个，得 10/13 ≈ 0.77；只返回 ≥ 0.6 的前 5 个。
 4. 只在同一类型内比较，`Pipeline` 的「payment.core.api 线上发布」不会匹配到 `PSM` 的「payment.core.api」。
 
-候选集先在服务端粗筛（P0 实测 `intersects` 是不区分大小写的子串包含，支持 `or` 组合）：先做 NFKC，再把名称按 `.`、`:`、`/`、`-`、`_` 和空白切成片段，归一化后取长度 ≥ 2 的片段，对「名称」和「别名」各发一条 `intersects` 条件，用 `or` 连起来；再在本地对粗筛结果做第 2、3 步打分。名称切不出可用片段时才全表读取（一期用 `--format json` 每页 200 条翻页；数据量大时可改用 `--format ndjson`，每次最多 2000 条）。P4 再加本地索引缓存（见第 10 节）。
+候选集先在服务端粗筛（P0 实测 `intersects` 是不区分大小写的子串包含，支持 `or` 组合）：先做 NFKC，再把名称按 `.`、`:`、`/`、`-`、`_` 和空白切成片段，归一化后取长度 ≥ 2 的片段，对「名称」和「别名」各发一条 `intersects` 条件，用 `or` 连起来；再在本地对粗筛结果做第 2、3 步打分。名称切不出可用片段时才全表读取（一期用 `--format json` 每页 200 条翻页；数据量大时可改用 `--format ndjson`，每次最多 2000 条）。P5 再加本地索引缓存（见第 10 节）。P4 起，能算出唯一标识的实体先按标识精确查找，命中就不再打分（见 12.1）。
 
 ### 5.2 合并（merge）
 
@@ -240,6 +244,8 @@ stateDiagram-v2
 
 oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表或迁移就会变；oid 带类型前缀，看到 ID 就知道去哪张表查。
 
+P4 再加 3 个系统字段：唯一标识、最后核实时间、关系核实，见 12.5。
+
 ### 6.3 系统表
 
 **候选**：等待人工确认的对象、属性和关系。
@@ -295,6 +301,8 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | run_id | 文本 | |
 | 时间 | 创建时间（自动） | |
 
+P4 给候选和溯源的单选列增加选项，并新增第四张系统表「问题记录」，见 12.5。
+
 ### 6.4 本地配置
 
 `~/.config/ontology/config.json`（可用 `ONTOLOGY_CONFIG` 指定）记录 base_token、链接，以及每张表的 table_id 和「key → 字段 ID」映射，结构和 feishu-inbox 的配置相同。对象表的 key 带前缀区分三类列：`sys.<系统字段>`、`prop.<属性>`、`link.<步名>`（正向列用关系名，跨表反向列用反向名；同表关系只有正向列）。另外记录 `auto_accept_threshold`（默认 0.8）。
@@ -319,6 +327,8 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology proposals` | 列出待处理的 schema 提案 | 是 |
 | `ontology schema adopt <提案record_id>... [--dry-run]` | 把提案合进 `ontology.json` 并执行 provision，提案改为「已采纳」；只在用户明确要求时调用。只加不改：key 已存在且定义相同算已存在，不同报冲突；合并后整体校验（prefix 唯一、引用的类型存在、字段类型合法、列名不重复）。写入前备份为 `ontology.json.bak.<时间戳>` 并原子写入；provision 失败时回滚 `ontology.json`、提案状态不变（飞书里已建的表或列保留，重跑会复用）。一次多条时全部成功或全部不改。`--dry-run` 只返回新增项和建表计划 | 是 |
 | `ontology schema reject <提案record_id>...` | 拒绝提案，只改状态 | 是 |
+
+P4 新增 `check`、`confirm`、`unlink`、`log-question`、`gaps`，并改动 `resolve`、`ingest`、`accept`、`get`、`search`、`traverse`，见 12.6。
 
 `traverse` 的执行过程：从起点读出关联字段里的 record_id 列表（关联单元格只返回 `[{"id": record_id}]`，不带名称），按目标表分组，用 `+record-get --json '{"record_id_list": [...]}'` 一次取回这一跳的对象（每次最多 200 个，不存在的 ID 列在 `record_not_found` 里），再走下一跳；同表单向关联的反向（`calledBy`）改用 `+record-list` 加 `intersects` 筛选。`get` 展示关系名称时同样用 `+record-get` 批量取名。每跳最多保留 `--limit` 个对象，防止数据量爆炸。举例：`traverse psm_k3m9x2a7 --path calls.dependsOn` 第一跳拿到 payment.core.api 调用的下游「risk.gateway.api」「billing.ledger.rpc」，第二跳拿到这些下游依赖的资源「redis:risk_cache」「mysql:ledger_db」。反过来，`traverse res_p8d2q1c4 --path usedBy.calledBy` 做影响面分析：先找到依赖 `mysql:payment_db` 的 PSM，再找调用它们的上游。
 
@@ -376,6 +386,8 @@ oid 不直接用 record_id，因为 record_id 只在一张表内唯一，换表�
 | `ontology-review` | 用户说「看看待确认的」「合并这两个」「有哪些 schema 提案」 | 把候选逐条或按 run 列给用户，由用户决定采纳、拒绝还是合并；不替用户批量采纳。提案先给用户看 `schema adopt --dry-run` 的结果，用户确认后再采纳 |
 | `ontology-setup` | 首次使用、修改 schema、采纳提案 | `init`、`provision`、`schema adopt`；只有这个技能可以改 schema |
 
+P4 对 query、extract、review 三个技能的改动见 12.6。
+
 ## 9. 目录结构
 
 ```
@@ -414,7 +426,7 @@ plugins/ontology/
 | 关联单元格写入是整列覆盖 | 只写新增的那一条会把已有关系冲掉 | 加关系和合并时先读当前列表、在本地合并后整列写回；读和写之间有人手改同一格时，手改会丢失，概率低，接受 |
 | API 调用频率限制 | 大批量提取或合并时被限流 | 具体数值未查到（lark-cli 文档和 help 都没写多维表格的 QPS）；lark-cli 会把网关限流报成 99991400 或 HTTP 429。遇到这两种错误后指数退避重试 3 次；单次 `ingest` 控制在 50 个对象以内 |
 | 单表行数上限 | 对象太多时写不进去 | 定位是几百到几万个对象的个人或团队知识库；具体上限未查到（lark-cli 文档和 help 都没写），跟租户版本有关 |
-| 查重需要读大量数据 | 对象一多，`resolve` 和 `search --q` 就慢 | 一期用服务端 `intersects` 粗筛，只有切不出片段时才全表读取；P4 加本地索引缓存（`~/.cache/ontology/<类型>.json`，按「更新时间」增量刷新） |
+| 查重需要读大量数据 | 对象一多，`resolve` 和 `search --q` 就慢 | 一期用服务端 `intersects` 粗筛，只有切不出片段时才全表读取；P5 加本地索引缓存（`~/.cache/ontology/<类型>.json`，按「更新时间」增量刷新） |
 | 人在飞书里直接改了数据 | 例如手动删行导致关系悬空、手动改名后别名没同步 | 删了的对象 `get` 返回 not_found；手动修改视为人工确认，不回滚 |
 | 提取质量 | 错的事实被自动写入 | 阈值默认 0.8；属性只填空；冲突一律进候选；有溯源可查可改 |
 
@@ -426,8 +438,9 @@ plugins/ontology/
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进（**已完成**） | proposals、schema adopt / reject、setup 和 review 技能 | 采纳一条「新属性」提案后，字段自动建好 |
-| P4 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
-| P5 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
+| P4 质量底座 | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
+| P5 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
+| P6 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
 ### P0 实测结论
 
@@ -450,6 +463,236 @@ P2 实测补充：单选写字符串或 `["选项"]` 都可以（统一写数组
 
 P3 实测补充：在测试表格里一次采纳「新属性」「新类型」「新关系」三条提案，耗时约 30 秒：新建了「告警」表，PSM 表补了「负责团队」和「触发告警」，「告警」表自动生成反向列「来源PSM」；随后用新 schema ingest 和 traverse（`raisedBy`）正常。
 
+## 12. P4 质量底座：唯一标识、时效性、问题采集
+
+### 12.0 结论
+
+在只有对话一个来源的前提下，补三项能力，按依赖顺序实现：
+
+1. **唯一标识**（12.1）：每个类型声明一个归一化的唯一标识。写入时标识完全相同就是同一个对象，不再走模糊打分；模糊匹配只负责把口头说法映射到标识。它是另两项的基础：「这条事实又被提到了」「这条关系该解除」都要先准确认出对象。
+2. **时效性**（12.2）：对象记最后核实时间，关系的核实时间从溯源汇总；在新的对话里再次提到就刷新；按类型和关系声明过期天数，过期的在查询结果里标注，并由 Claude 顺带向用户核实；提取支持解除关系、替换、改状态三种变更，默认进候选。
+3. **问题采集**（12.3）：每次回答查询后记一条「问题记录」，`gaps` 汇总高频答不上来的问题：缺类型或关系的生成 schema 提案，缺数据的列成「待补充」，由 Claude 在对话里问用户。
+
+正式表格目前为空，不需要迁移数据：`provision` 补字段、补单选选项、补「问题记录」表即可。
+
+单一来源的局限：对话里没人提到的变化（例如某个 Redis 被悄悄下线）发现不了，只能等它过期后被查询碰到、或出现在 `check --stale` 清单里时，由用户确认。过期只标注、不自动删除。
+
+### 12.1 唯一标识
+
+**规则**：每个类型在 `ontology.json` 里用 `key` 声明标识怎么算、怎么归一化：
+
+| 类型 | 唯一标识 | 示例 |
+|---|---|---|
+| PSM | PSM 串，NFKC、去首尾空白、转小写 | `payment.core.api` |
+| Resource | `资源类型:标识`，同样归一化；环境是普通属性，不进标识 | `mysql:payment_db` |
+| Pipeline | 流水线链接（去掉 query、fragment 和末尾 `/`）；只给了 ID 时用 `id:<ID>` | `https://deploy.example/pipelines/123` |
+| Person | 飞书 open_id | `ou_72eb16fc...` |
+| Todo | 没有天然标识，仍用 oid | — |
+
+```json
+{ "types": {
+  "PSM":      { "...": "...", "key": { "from": "name", "normalize": "lower" } },
+  "Resource": { "...": "...", "key": { "template": "{kind}:{identifier}", "fallback": "name", "normalize": "lower" } },
+  "Pipeline": { "...": "...", "key": { "from": "url", "normalize": "url", "id_prefix": "id:" } },
+  "Person":   { "...": "...", "key": { "from": "feishu_user", "resolve": "feishu_user_search" } },
+  "Todo":     { "...": "...", "key": { "none": true, "dedupe": { "similar_on": "name", "min": 0.8, "same_link": "concerns" } } }
+} }
+```
+
+- `from`：取主名称（`name`）或某个属性；`template`：用属性拼，缺属性时按 `fallback` 从名称解析（`mysql:payment_db` 拆成类型和标识）。
+- `normalize`：`lower` 是 NFKC、去首尾空白、转小写，**保留** `.` `:` 等符号（和 5.1 查重用的归一化不同，那个会去掉标点）；`url` 额外去掉 query、fragment 和末尾 `/`。
+- 没有声明 `key` 的类型（包括以后采纳的新类型）退回一期的「名称 + 别名」查重。
+
+**写入**：
+
+- `resolve` 先对每个实体算标识，在对应类型表按「唯一标识」`==` 精确查找（P0 实测 `==` 可用）；命中就返回 `{"oid", "score": 1, "match_by": "key"}`，不再打分。算不出标识、或标识没命中时，才走 5.1 的模糊打分，返回的候选里带上各自的标识，供 Claude 判断「payment.core 指的是不是 payment.core.api」。
+- `ingest` 以标识为准：标识命中已有对象，就当作这个对象，即使 Claude 标了 `new`；Claude 给的 `match` 和标识命中的对象不一致时进候选（标识冲突）；需要标识的类型算不出标识时不新建，进候选（缺唯一标识）。
+- 标识命中的是已合并对象时，跟随「合并到」写到保留对象上。合并时，被合并对象的标识写进保留对象的别名，保留对象的标识不变。
+- 待办：标题和已有待办的二元组相似度 ≥ 0.8，且关联了同一个 PSM，才进候选（疑似重复）；否则新建。
+
+**人员的 open_id**：对话里一般只有人名，`ingest` 用飞书用户搜索换成 open_id：
+
+```bash
+lark-cli contact +search-user --as user --queries "李雷,韩梅梅" --exclude-external-users
+```
+
+- `--queries` 一次最多 20 个名字，结果里每条带 `matched_query`、`open_id`、部门、企业邮箱和 `chat_recency_hint`（最近是否聊过）。
+- 恰好 1 条命中：标识记 open_id，同时填「飞书账号」属性。
+- 0 条或多条命中：不自动挑，进候选（人员未消歧），候选内容附上所有命中的姓名、部门、邮箱前缀和是否聊过，由用户在 `review` 时选；`accept <候选> --open-id ou_xxx` 按选定的人写入。
+- 前置授权：需要 `contact:user:search`。2026-12-08 实测，当前登录缺这个 scope，报错原文为 `missing required scope(s): contact:user:search`。用户需要执行一次 `lark-cli auth login --scope "contact:user:search"` 补授权，README 的 scope 列表同步加上。
+
+### 12.2 时效性
+
+**记录核实时间**：
+
+- 对象：新增系统字段「最后核实时间」。新建时写入当时时间；之后在新的 run 里以 ≥ 阈值的置信度再次提到这个对象（包括它的属性），就刷新。
+- 关系：关联字段挂不了属性，核实记录的权威来源是溯源表（操作为「加关系」或「再确认」的行）。为了不在每次查询时扫溯源表，起点对象上加一个派生字段「关系核实」，存 JSON 缓存：`{"dependsOn": {"res_p8d2q1c4": "2026-12-08T10:00:00Z"}}`，每次写溯源时同步更新；缓存可以从溯源表重建（`check --rebuild-verified`）。在飞书里手工加的关系没有核实记录，按「未核实」处理。
+
+**再确认**：`ingest` 遇到已经存在的事实（属性值相同、关系已存在、对象被提到）时：
+
+| 情况 | 处理 |
+|---|---|
+| 置信度 ≥ 阈值，且这条事实的溯源里没有当前 run_id | 写一条「再确认」溯源，刷新最后核实时间或关系核实缓存；输出里列在 `reconfirmed` |
+| 同一 run_id 重跑 | 什么都不写，保持幂等 |
+| 置信度 < 阈值 | 不刷新，避免一句含糊的话把旧事实续期 |
+
+**过期规则**：`ontology.json` 新增 `freshness`，按类型和关系声明过期天数，没写的用 `default_days`：
+
+```json
+{ "freshness": {
+  "default_days": 180,
+  "types": { "Pipeline": 365 },
+  "links": { "owns": 90, "dependsOn": 180, "calls": 180, "deployedBy": 365 }
+} }
+```
+
+**查询时标注**：`get`、`search`、`traverse` 的输出里，每个对象和每条关系带 `verified_at`；超过过期天数的加 `"stale": {"age_days": 120, "ttl_days": 90}`，未核实的加 `"stale": {"unverified": true}`。例如：
+
+```json
+{ "oid": "psm_k3m9x2a7", "name": "payment.core.api", "verified_at": "2026-08-01T10:00:00Z",
+  "links": { "ownedBy": [ { "oid": "per_q2w8e4r1", "name": "李雷", "verified_at": "2026-08-01T10:00:00Z",
+                            "stale": { "age_days": 129, "ttl_days": 90 } } ] } }
+```
+
+**顺带核实**：`ontology-query` 技能回答时，用到的事实有 `stale` 就在答案后面问一句，例如「李雷负责 payment.core.api 是 129 天前确认的，现在还是他吗？」。用户的回答按提取流程处理：确认就 `ingest` 再确认；否认或给出新情况就生成变更操作（见下）。
+
+**变更操作**：`ingest` 输入新增 `ops`，端点可以写 oid，也可以写同一输入里 `objects` 的 ref：
+
+```json
+{ "ops": [
+
+  { "op": "unlink", "type": "dependsOn", "from": "psm_k3m9x2a7", "to": "res_p8d2q1c4",
+    "confidence": 0.9, "evidence": "payment.core.api 已经不依赖 payment_db 了" },
+  { "op": "replace", "type": "owns", "keep": { "to": "psm_k3m9x2a7" }, "old": "per_q2w8e4r1", "new": "o4",
+    "confidence": 0.9, "evidence": "payment.core.api 转给了李四" },
+  { "op": "set_status", "oid": "psm_x8c1v0b2", "property": "status", "value": "已下线",
+    "confidence": 0.95, "evidence": "billing.legacy.api 上周已经下线了" }
+] }
+```
+
+- `unlink` 解除一条关系；`replace` 固定一端（`keep`），把另一端从 `old` 换成 `new`，`old` 省略时替换掉这一端现有的全部对象（适合负责人这种通常只有一个的关系）；`set_status` 覆盖一个单选属性，`property` 默认 `status`。
+- 延续「删除和改错走人工」：三种操作一律进候选（种类「变更」，原因「变更待确认」），`accept` 后才执行，溯源记「解除关系」「替换」「改状态」。解除关系同样是读出当前列表、去掉目标、整列写回。
+- 用户在本轮对话里明确回答了核实问题（「不是他了，转给李四了」），技能可以在同一轮里直接 `accept` 刚生成的候选，不用再问一遍：用户的回答本身就是人工确认。
+
+**过期清单**：`ontology check --stale [--type PSM] [--link owns] [--limit 100]` 扫描对象表的「最后核实时间」和「关系核实」，列出过期和未核实的事实；顺带列出扫描中发现的重复唯一标识（多维表格不强制唯一，见 12.8）。`ontology-review` 技能拿这份清单问用户：确认的批量 `confirm`，不再成立的批量 `unlink`。
+
+### 12.3 问题采集
+
+**记录**：新增系统表「问题记录」（12.5）。`ontology-query` 技能每回答一个用户问题，就调用一次 `ontology log-question`（核实问题的追问不记）：
+
+```bash
+ontology log-question --json '{
+  "question": "mysql:payment_db 出问题会影响哪些服务？",
+  "path": ["search Resource mysql:payment_db", "traverse res_p8d2q1c4 usedBy.calledBy"],
+  "result": "部分回答",
+  "gap": { "kind": "缺数据", "oid": "psm_k3m9x2a7", "field": "calledBy", "note": "payment.core.api 没有登记上游" },
+  "objects": ["res_p8d2q1c4", "psm_k3m9x2a7"]
+}'
+```
+
+- `result`：已回答 / 部分回答 / 无法回答。
+- `gap.kind`：缺类型（`{"kind": "缺类型", "hint": "告警"}`）、缺关系（`{"kind": "缺关系", "from": "PSM", "to": "Alert", "hint": "触发告警"}`）、缺数据（`{"kind": "缺数据", "oid", "field"}`）；已回答时省略。
+- 每次多一次飞书调用（约 1 秒）。
+
+**汇总**：`ontology gaps [--since 30d] [--min 2]` 读结果不是「已回答」、处理状态为「待处理」的记录，按缺口分组（缺类型按 `hint`，缺关系按 `from`/`to`/`hint`，缺数据按 `oid`+`field`），按出现次数排序，每组附几条原问题：
+
+```json
+{ "ok": true, "data": { "groups": [
+  { "group": "缺关系:PSM→Alert:触发告警", "kind": "缺关系", "count": 4, "rows": ["recA", "recB", "recC", "recD"],
+    "samples": ["payment.core.api 最近有哪些告警？"] },
+  { "group": "缺数据:psm_k3m9x2a7.calledBy", "kind": "缺数据", "count": 2, "rows": ["recE", "recF"],
+    "samples": ["mysql:payment_db 出问题会影响哪些服务？"] } ] } }
+```
+
+**处理**：
+
+- 缺类型、缺关系：`ontology gaps propose --json '[{"group": "...", "kind": "新关系", "definition": {...}, "reason": "..."}]'` 把组转成 schema 提案（定义由 Claude 起草，例子是原问题，出现次数是组的计数），记录的处理状态改为「已转提案」。之后照常走 `schema adopt --dry-run` 给用户确认。
+- 缺数据：技能把组列成「待补充」，在对话里问用户（「payment.core.api 的上游有哪些？」），回答按提取流程写入；补上后 `ontology gaps resolve <记录>... --status 已补充`。用户说不需要的记「已忽略」。
+
+### 12.4 写入规则新增
+
+在 4.3 的表上新增：
+
+| 情况 | 触发条件 | 处理 | 结果 |
+|---|---|---|---|
+| 唯一标识命中 | 算出的标识和同类型已有对象相同 | 当作这个对象，不打分；Claude 标的 `new` 被改成命中的 oid | 按已有对象写入，输出里标 `match_by: "key"` |
+| 标识冲突 | `match` 指向的对象的标识，和算出的标识不同 | 不写 | 进候选，原因「标识冲突」，附两个标识 |
+| 缺唯一标识 | 类型声明了 `key`，但算不出标识（资源缺类型或标识；人员搜索没有恰好 1 条命中） | 不新建 | 进候选，原因「缺唯一标识」或「人员未消歧」 |
+| 再确认 | 事实已存在，置信度 ≥ 阈值，溯源里没有当前 run_id | 写「再确认」溯源，刷新核实时间 | 列在 `reconfirmed` |
+| 变更操作 | 输入里的 `ops` | 不执行 | 进候选，种类「变更」，原因「变更待确认」 |
+
+原「强制进候选」（Claude 标了 `new`，但名称或别名完全相同）只对没有声明 `key` 的类型生效。
+
+### 12.5 字段和表的变化
+
+**对象表**新增 3 个系统字段：
+
+| 列名 | 类型 | key | 说明 |
+|---|---|---|---|
+| 唯一标识 | 文本 | `sys.key` | 按 12.1 归一化；Todo 为空 |
+| 最后核实时间 | 日期 | `sys.verified_at` | |
+| 关系核实 | 文本 | `sys.link_verified` | 以本对象为起点的关系的核实时间缓存（JSON），可由溯源表重建 |
+
+**候选**：「种类」加「变更」；「原因」加「标识冲突」「缺唯一标识」「人员未消歧」「变更待确认」。
+
+**溯源**：「操作」加「再确认」「解除关系」「替换」「改状态」「人工确认」（`confirm` 写入的）。
+
+**问题记录**（新系统表）：
+
+| 列名 | 类型 | 说明 |
+|---|---|---|
+| 问题 | 文本（主字段） | 用户原话 |
+| 查询路径 | 文本 | 用到的命令，一行一条 |
+| 结果 | 单选 | 已回答 / 部分回答 / 无法回答 |
+| 缺口类型 | 单选 | 缺类型 / 缺关系 / 缺数据；一个问题有多个缺口时记主要的一个，其余写进缺口说明 |
+| 缺口说明 | 文本 | `gap` 的 JSON |
+| 缺口分组 | 文本 | `gaps` 用的分组键，写入时算好 |
+| 涉及对象 | 文本 | oid，换行分隔 |
+| 处理状态 | 单选 | 待处理 / 已转提案 / 已补充 / 已忽略 |
+| 提问时间 | 创建时间（自动） | |
+
+`provision` 要补的：对象表的 3 个字段、问题记录表，以及候选和溯源**已有单选列的新选项**。一期 `provision` 不更新已有列的选项（见 README），P4 要给系统表的单选列加上「追加选项」（`+field-update`，只增不删），实现时先实测。
+
+### 12.6 命令和技能的变化
+
+| 命令 | 变化 |
+|---|---|
+| `resolve` | 先按唯一标识精确查找，命中返回 `match_by: "key"`；候选里带标识 |
+| `ingest` | 按标识对齐对象；人员名换 open_id；再确认；新增 `ops`；输出新增 `reconfirmed` |
+| `accept` | 执行变更候选；新增 `--open-id`，给「人员未消歧」的候选指定是谁 |
+| `get` / `search` / `traverse` | 输出带 `verified_at` 和 `stale`；`get --key <类型>:<标识>` 可按唯一标识直接取，如 `get --key Resource:mysql:payment_db` |
+| `check --stale [--type] [--link] [--limit]`（新增） | 列出过期和未核实的事实，以及重复的唯一标识；`--rebuild-verified` 从溯源表重建关系核实缓存 |
+| `confirm --json '[{"oid": ...}, {"link": "owns", "from": ..., "to": ...}]'`（新增） | 用户确认事实仍然成立：写「人工确认」溯源，刷新核实时间。只在用户明确确认时调用 |
+| `unlink --json '[{"link": ..., "from": ..., "to": ...}]'`（新增） | 用户明确要求解除的关系，直接执行，溯源记「解除关系」「人工采纳」。只在用户明确要求时调用 |
+| `log-question --json`（新增） | 写一条问题记录 |
+| `gaps [--since] [--min]`、`gaps propose --json`、`gaps resolve <记录>... --status`（新增） | 汇总缺口；缺类型或关系转 schema 提案；标记缺数据已补充或已忽略 |
+
+| 技能 | 变化 |
+|---|---|
+| `ontology-query` | 用到过期事实时顺带核实；每回答一个问题调用 `log-question`，答不全时如实填缺口 |
+| `ontology-extract` | 资源名称按 `类型:标识` 写；识别「不再依赖」「转给了某人」「已下线」这类说法，写成 `ops`；用户对核实问题的明确回答可以直接 `accept` 生成的变更候选 |
+| `ontology-review` | 新增四类内容：变更候选、「人员未消歧」候选（列出命中的人让用户选）、`check --stale` 清单（批量 `confirm` 或 `unlink`）、`gaps` 汇总（缺类型或关系起草提案，缺数据在对话里问） |
+
+### 12.7 实施顺序和验收
+
+| 步骤 | 内容 | 验收 |
+|---|---|---|
+| P4a 唯一标识 | `key` 配置、标识计算和归一化、resolve 和 ingest 按标识对齐、人员搜索、`get --key`、provision 补字段和单选选项 | 同一资源用「payment_db」「mysql 的 payment_db」两种说法提取两次，只有一个对象；人员同名进候选，`accept --open-id` 写入正确 |
+| P4b 时效性 | 核实时间和关系核实缓存、再确认、`freshness`、查询标注、`ops` 和变更候选、`check --stale`、`confirm`、`unlink` | 新 run 再次提到已有关系时刷新时间，同 run 重跑不变；把 `owns` 过期天数调成 0 后，`get` 标出 stale；`replace` 候选采纳后负责人被换掉，反向列同步 |
+| P4c 问题采集 | 问题记录表、`log-question`、`gaps`、`gaps propose`、`gaps resolve`、技能改动 | 记 3 条同类「缺关系」问题后，`gaps` 合成一组，`gaps propose` 生成的提案能被 `schema adopt --dry-run` 解析 |
+
+### 12.8 风险
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 多维表格不强制唯一 | 两个会话同时写入同一新对象，会建出两条相同标识的记录 | 单个进程内串行写入；`check --stale` 顺带报出重复标识，用 `merge` 处理 |
+| 标识规则以后要改 | 已存的标识和新规则算出的不一致，导致对不上 | 规则写在 `ontology.json`；改规则需要重算全部标识，P4 不提供工具，当前表格为空，影响小 |
+| 人员搜索 | 缺 `contact:user:search` 会直接失败；同名常见 | 补授权后再用；不自动挑人，进候选由用户选；外部联系人默认排除 |
+| 关系核实缓存和溯源不一致 | 在飞书里手改关系不会更新缓存 | 缓存只用于标注；`check --rebuild-verified` 从溯源重建；手工加的关系按「未核实」处理，会进过期清单 |
+| 单选列追加选项 | `provision` 目前不改已有列；接口行为未实测 | P4a 先实测 `+field-update` 追加选项；不可行时退回为手工在飞书里加，并在 `provision` 输出里列出缺的选项 |
+| 调用变多、变慢 | 再确认要多写溯源；每个问题多一次 `log-question`；人员搜索多一次调用 | 再确认的溯源和缓存更新批量写；`--queries` 一次搜多个名字；单次 ingest 仍控制在 50 个对象以内 |
+| 过期误报 | 稳定的事实也会定期被问 | 过期天数按关系分别设；用户确认一次就续期；只在查询碰到时问，不主动打扰 |
+
 ## 已确认决策
 
 | 事项 | 决定 |
@@ -460,3 +703,6 @@ P3 实测补充：在测试表格里一次采纳「新属性」「新类型」�
 | 自动写入阈值 | 0.8 |
 | 提取后提示 | 每次写入后用一句话告诉用户记了什么、哪些进了候选 |
 | 领域 schema | 人员 / PSM / 部署流水线 / 依赖资源 / 待办，见 6.1 节 |
+| P4 范围 | 唯一标识、时效性（只基于对话）、问题采集，顺序为唯一标识 → 时效性 → 问题采集，见第 12 节 |
+| 资源唯一标识 | `类型:标识`，环境不进标识 |
+| 变更和删除 | 解除关系、替换、改状态默认进候选，用户确认后执行 |
