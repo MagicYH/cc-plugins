@@ -6,7 +6,8 @@
 //                            executor, executor_reason}, ...]'
 //         （支持 --json @file），按 200 条一批串行写入。
 //   列出待推进：todo list --pushable [--chat-id oc_x]
-//         执行方为 Bot、状态待处理、没推进过的待办（含上次被规则跳过的），按创建时间正序。
+//         执行方为 Bot、状态待处理、没推进过的待办（含上次被规则跳过的），按创建时间正序；不含已拉黑群的待办。
+//   群已拉黑时 todo add 报 chat_ignored，整批不写入。
 
 import { InboxError, ErrorCode } from '../errors.js';
 import { jsonFlag } from '../args.js';
@@ -14,6 +15,8 @@ import { validateTodo, todoId, todoValues } from '../todo.js';
 import { createChatNameResolver } from '../chat.js';
 import { checkTodo, readTodoRow } from '../push.js';
 import { CELL } from '../table.js';
+import { profilesByChat } from '../scan.js';
+import { isIgnoredRow, ignoredError } from '../ignore.js';
 
 function inputsFrom(flags) {
   if (flags.json !== undefined) {
@@ -38,9 +41,10 @@ function inputsFrom(flags) {
 async function listPushable(ctx, flags) {
   if (flags.pushable !== 'true') throw new InboxError(ErrorCode.INVALID_ARGS, '用法：todo list --pushable [--chat-id oc_x]');
   const rows = await ctx.tables.todos.list();
+  const ignored = new Set([...profilesByChat(await ctx.tables.chats.list())].filter(([, p]) => !p.follow).map(([id]) => id));
   const todos = rows
     .map((row) => ({ ...readTodoRow(row), created_at: CELL.readDate(row.cells.created_at) }))
-    .filter((t) => checkTodo(t).allowed && (!flags['chat-id'] || t.chat_id === flags['chat-id']))
+    .filter((t) => checkTodo(t).allowed && !ignored.has(t.chat_id) && (!flags['chat-id'] || t.chat_id === flags['chat-id']))
     .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
   return { count: todos.length, todos };
 }
@@ -51,6 +55,11 @@ export async function run(ctx, positionals, flags) {
   const todos = inputsFrom(flags).map(validateTodo);
   const table = ctx.tables.todos;
   const resolveName = createChatNameResolver({ run: ctx.run, chats: ctx.tables.chats });
+  const ignored = [];
+  for (const chatId of new Set(todos.map((t) => t.chat_id))) {
+    if (isIgnoredRow(await resolveName.profileRow(chatId))) ignored.push(chatId);
+  }
+  if (ignored.length) throw ignoredError(ignored);
   const now = ctx.now();
 
   const seen = new Set();

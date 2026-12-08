@@ -155,7 +155,7 @@ const todoRow = (cells = {}) => recordPage([{
 /** 假的用户身份 runner：待办表、群组档案、成员、消息。 */
 function userLark({ todo = todoRow(), members = membersData({ bots: [BETA] }), messages = [] } = {}) {
   return fakeLark((args) => {
-    if (args[1] === '+record-list') return flag(args, '--table-id') === 'tbl_todos' ? todo : recordPage([{ record_id: 'recChat', cells: { fld_chats_chat_id: 'oc_1' } }]);
+    if (args[1] === '+record-list') return flag(args, '--table-id') === 'tbl_todos' ? todo : recordPage([{ record_id: 'recChat', cells: { fld_chats_chat_id: 'oc_1', fld_chats_follow: true } }]);
     if (args[1] === '+record-upsert') return { record: {} };
     if (args[1] === '+chat-members-list') return members;
     if (args[0] === 'api') return { items: messages, has_more: false };
@@ -264,7 +264,7 @@ test('push：免打扰时段不发送', async () => {
 
 test('push：历史翻页超过上限视为读不全，不推进', async () => {
   const user = fakeLark((args) => {
-    if (args[1] === '+record-list') return todoRow();
+    if (args[1] === '+record-list') return flag(args, '--table-id') === 'tbl_todos' ? todoRow() : recordPage([]);
     if (args[1] === '+chat-members-list') return membersData({ bots: [BETA] });
     if (args[0] === 'api') return { items: [humanMsg('h', TUE_10 - 1000)], has_more: true, page_token: 'next' };
     return { record: {} };

@@ -62,6 +62,7 @@
 | `todo list --pushable [--chat-id <chat_id>]` | 列出待推进的待办：执行方 Bot、待处理、没推进过（含上次被跳过的） |
 | `members <chat_id>` | 列群成员，判断是否 Bot 群（人类成员恰好 1 个、除巡检机器人外至少 1 个 Bot），回写群组档案 |
 | `push --chat <chat_id> --todo-id <id> --bot <app_id> --text <正文> [--send]` | 以机器人身份 @ 一个 Bot 推进待办；默认只预演，`--send` 才发送并回写推进状态 |
+| `ignore add <chat_id>...` / `ignore remove <chat_id>...` / `ignore list` | 群黑名单：拉黑的群不扫描、不读消息、不提取待办、不推进（`messages` / `todo add` / `push` 报 `chat_ignored`，`todo list --pushable` 不列出）。没有档案行的群会新建一行，新群也能预先拉黑 |
 
 创建待办（可单独使用）：
 
@@ -130,7 +131,7 @@ feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title"
 | 待办 | 一件要我做的事 | 标题、详情、状态（待处理/进行中/已完成/误报）、截止时间、来源群（群组字段）、群名称、群链接、来源消息链接、来源消息ID、原文证据、提出人、置信度、todo_id、创建时间、执行方（人/Bot）、判定理由、推进状态（未推进/已推进/已跳过）、推进对象、推进时间、推进备注 |
 | 运行日志 | 一次运行 | 运行ID、开始/结束时间、扫描群数、命中群数、新消息数、新待办数、错误 |
 
-- 取消「是否关注」的群不再扫描。
+- 「是否关注」未勾选的群就是黑名单：不扫描、不读消息、不提取待办、不推进。可在表里手工取消勾选，或用 `feishu-inbox ignore add <chat_id>`；已写入的待办不受影响。
 - 插件升级新增列后，重新执行 `feishu-inbox init` 即可在原表格里补建。
 - 飞书没有公开的单条消息直达链接，「来源消息链接」使用群的 AppLink（点开进群），配合「来源消息ID」和「原文证据」定位原消息。
 

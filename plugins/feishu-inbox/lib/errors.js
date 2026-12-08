@@ -16,6 +16,7 @@ export const ErrorCode = Object.freeze({
   CONFIG_INCOMPLETE: 'config_incomplete',
   NOT_FOUND: 'not_found',
   AMBIGUOUS: 'ambiguous',
+  CHAT_IGNORED: 'chat_ignored',
   AUTH_REQUIRED: 'auth_required',
   LARK_ERROR: 'lark_error',
   INTERNAL: 'internal',

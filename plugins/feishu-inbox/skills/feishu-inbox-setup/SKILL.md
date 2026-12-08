@@ -1,6 +1,6 @@
 ---
 name: feishu-inbox-setup
-description: 配置飞书群消息助理用的多维表格：已有表格就复用，用户有历史表格就帮他对好表和列再绑定，都没有才按模板新建。用户说"配置群消息助理""用我已有的表格""绑定多维表格""换一个表格"，或 feishu-inbox 命令报 not_initialized / config_incomplete 时使用。
+description: 配置飞书群消息助理用的多维表格：已有表格就复用，用户有历史表格就帮他对好表和列再绑定，都没有才按模板新建；管理群黑名单。用户说"配置群消息助理""用我已有的表格""绑定多维表格""换一个表格""不要再看 XX 群""屏蔽 XX 群""恢复 XX 群"，或 feishu-inbox 命令报 not_initialized / config_incomplete 时使用。
 ---
 
 # 配置群消息助理的多维表格
@@ -33,6 +33,14 @@ description: 配置飞书群消息助理用的多维表格：已有表格就复�
 5. **绑定**：`feishu-inbox init --bind <链接> --mapping '<JSON>'`。成功后映射写入配置，之后的 `init` 沿用；要改映射就带新的 `--mapping` 重新执行，要清除（例如列名已改回模板名）用 `--mapping '{}'`。
 6. **Bot 群推进（用户要用时）**：巡检机器人就是 lark-cli 当前配置的应用的机器人。请用户在飞书开发者后台为这个应用开通机器人能力和 `im:message:send_as_bot` 权限并发布版本，再把机器人拉进要推进的 Bot 群（只有用户一个人、其余是 Bot 的群）。用 `feishu-inbox members <chat_id>` 检查：`self_bot_in_group` 和 `is_bot_group` 都为 true 才会推进；用 `feishu-inbox push … `（不带 `--send`）预演，不会发消息。
 7. **提示持久化**：告诉用户，换机器或在云端容器里运行时本地配置会丢，把表格链接设到环境变量 `FEISHU_INBOX_BASE`，`init` 会自动绑定它（历史表格有映射时，换机器后需要再执行一次第 5 步，或把配置文件一并带过去）。
+
+## 拉黑 / 取消拉黑群
+
+用户说"不要再看 XX 群""屏蔽 XX 群""XX 群不用提取待办"时拉黑；说"恢复 XX 群"时取消。
+
+1. 找 chat_id（oc_ 开头）：用户给的是群名时执行 `lark-cli im +chat-search --as user --query <群名>`。有多个候选就列出群名和 chat_id 让用户选，不要猜；没有结果就请用户给群链接或 chat_id。
+2. 拉黑：`feishu-inbox ignore add <chat_id>...`；取消：`feishu-inbox ignore remove <chat_id>...`；查看：`feishu-inbox ignore list`。
+3. 告诉用户结果：拉黑后不再扫描、不读消息、不提取待办、不推进；已经写入的待办保留，需要时请用户在待办表里改状态。在群组档案里手工取消勾选「是否关注」效果相同。
 
 ## 注意
 

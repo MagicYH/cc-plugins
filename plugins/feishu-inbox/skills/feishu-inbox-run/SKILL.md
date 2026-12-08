@@ -32,7 +32,7 @@ description: 一键处理飞书群消息：找出有新消息的群、逐群总�
    - 按 feishu-chat-digest 技能读消息（`--out /tmp/feishu-inbox/<chat_id>.json`）、生成并写入群画像和摘要（`run_id` 用开始时间）。
    - 按 feishu-todo-extract 技能用同一个消息文件抽取待办并写入。
    - 交回 `{"chat_id", "name", "ok", "message_count", "last_create_time", "has_more", "todos_created", "bot_todos", "positioning", "error"}`，不要交回消息原文。
-   外部群（`external` 为 true）同样处理；用户要求跳过外部群时跳过。
+   外部群（`external` 为 true）同样处理；用户要求跳过外部群时跳过。已拉黑的群 `scan` 不会返回；`messages` / `todo add` 报 `chat_ignored` 时该群跳过，不推进水位线。
 4. **推进水位线**：subagent 交回 `ok: true` 且 `last_create_time` 非空的群，执行
    `feishu-inbox commit <chat_id> --watermark-ms <last_create_time>`。失败的群不推进，下一轮会重读（待办按 todo_id 去重，重读不会重复写入）。`has_more` 为 true 的群下一轮会接着读。
 5. **推进 Bot 群的待办**（第 2 步 `candidates` 为空时也要做，上一轮被跳过的待办在这里重试）：
@@ -56,6 +56,7 @@ description: 一键处理飞书群消息：找出有新消息的群、逐群总�
 | 错误码 | 处理 |
 | --- | --- |
 | `not_initialized` / `config_incomplete` | 按 feishu-inbox-setup 技能完成配置后重试 |
+| `chat_ignored` | 群已被用户拉黑：跳过这个群，不读消息、不写待办、不推进，也不要改黑名单；不算失败 |
 | `auth_required` | 提示用户 `lark-cli auth login`（scope 见上）；`push` / `members` 报这个时是机器人身份不可用，跳过推进步骤 |
 | `lark_error` 且消息含 `99991672`、`99991679`、`scope`、`permission` | 缺权限：告诉用户缺哪个 scope，用 `lark-cli auth login --scope <scope>` 补授权 |
 | 其他 `lark_error` | 记入日志的 errors，继续处理其他群 |

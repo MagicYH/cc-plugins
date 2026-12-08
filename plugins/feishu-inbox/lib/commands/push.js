@@ -5,6 +5,7 @@
 // 推进状态 / 推进对象 / 推进时间 / 推进备注；被规则拦下时写「已跳过」和原因（已推进过的不改）。
 // 规则（全部在这里强制，见 lib/push.js）：待办执行方为 Bot、状态待处理、没推进过；Bot 群；巡检机器人在群里；
 // 目标是本群的其他 Bot；不在免打扰时段；群里最后一条消息不是巡检推进；距上次推进超过静默期；当天未达上限；历史读得全。
+// 群已拉黑时直接报 chat_ignored，不读群、不发送、不写表。
 
 import { requireFlag } from '../args.js';
 import { InboxError, ErrorCode } from '../errors.js';
@@ -14,6 +15,7 @@ import {
 } from '../push.js';
 import { CELL } from '../table.js';
 import { selfBot, loadMembers } from './members.js';
+import { assertNotIgnored } from '../ignore.js';
 
 /** 依次检查：待办 → 群和目标 → 时段和历史。前一步不通过就不再读后面需要的数据。 */
 async function decide(ctx, { chatId, botId, todo }) {
@@ -43,6 +45,7 @@ export async function run(ctx, positionals, flags) {
   if (todo.chat_id && todo.chat_id !== chatId) {
     throw new InboxError(ErrorCode.INVALID_ARGS, `这条待办来自 ${todo.chat_id}，不是 --chat ${chatId}`);
   }
+  await assertNotIgnored(ctx.tables.chats, chatId);
 
   const { decision, members, history } = await decide(ctx, { chatId, botId, todo });
   const target = members ? findTarget(members, botId) : null;

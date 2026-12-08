@@ -49,7 +49,7 @@ function todoLark({ existing = [] } = {}) {
         const rows = existing.includes(value) ? [{ record_id: 'recOld', cells: { [field]: value } }] : [];
         return recordPage(rows);
       }
-      return recordPage([{ record_id: 'recChat', cells: { fld_chats_chat_id: value, fld_chats_name: '项目群' } }]);
+      return recordPage([{ record_id: 'recChat', cells: { fld_chats_chat_id: value, fld_chats_name: '项目群', fld_chats_follow: true } }]);
     }
     if (args[1] === '+record-batch-create') {
       const n = JSON.parse(flag(args, '--json')).create_records.length;
