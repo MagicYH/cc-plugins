@@ -1,71 +1,177 @@
 # ontology
 
-Palantir 式 ontology：用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，Claude 可以按名称检索、沿关系多跳查询（例如「这个库出问题会影响哪些服务」），并从对话里提取实体和关系、查重后写入。以**用户本人身份**读写表格。设计见 [docs/ontology-design.md](../../docs/ontology-design.md)。
+把人员、PSM、部署流水线、依赖资源、待办及其关系存进飞书多维表格，Claude 可以按名称检索、沿关系多跳查询，并在对话里出现新事实时自动提取、查重后写入。拿不准的进「候选」等你确认，超出 schema 的进「schema 提案」等你采纳。以**用户本人身份**读写表格。原理和取舍见 [docs/ontology-design.md](../../docs/ontology-design.md)。
 
-当前版本（P3）实现存储、检索、提取和管理：置信度够的直接写入，拿不准的进「候选」表等人确认，超出 schema 的进「schema 提案」表，可一键采纳；每次写入记溯源。
+## 怎么用
 
-## 组成
+装好并初始化后，直接在对话里说：
 
-| 组成 | 作用 |
+| 你说 | Claude 做什么 |
 | --- | --- |
-| `bin/ontology` | 命令行工具：建表、检索、多跳查询、查重、写入、候选审核、合并。插件安装后自动加入 PATH |
-| `ontology-query` 技能 | 回答「谁负责」「依赖什么」「影响哪些服务」这类问题 |
-| `ontology-extract` 技能 | 对话里出现新对象、新关系或属性变化时提取并写入，写完用一句话告诉用户 |
-| `ontology-review` 技能 | 审核候选（采纳 / 拒绝）、合并重复对象、查看和采纳 schema 提案 |
-| `ontology-setup` 技能 | 首次建表、schema 改动后补建、绑定已有表格、采纳 schema 提案 |
-| `config/ontology.example.json` | 示例 schema，`init` 时复制到 `~/.config/ontology/ontology.json` |
-| `config/system-tables.json` | 对象表的系统列，以及候选、schema 提案、溯源三张系统表的模板 |
+| 「payment.core.api 依赖哪些资源？」 | 查询：`search` 找到 PSM，`traverse --path dependsOn` |
+| 「mysql:payment_db 出问题会影响谁？」 | 影响面分析：`traverse --path usedBy.calledBy`，列出依赖它的 PSM 和上游 |
+| 「risk.gateway.api 谁负责？」 | `get` 读对象，看「负责人」 |
+| 「记一下：payment.core.api 由张三负责，依赖 redis:pay_session」 | 提取并写入，写完用一句话告诉你记了什么、哪些进了候选 |
+| 「看看有哪些待确认的」 | 逐条列出候选，由你决定采纳、拒绝或合并 |
+| 「采纳那条新增属性的提案」 | 先给你看 `--dry-run` 预览，确认后一键采纳 |
 
-## 安装与授权
+## 安装
 
-1. Node.js >= 20，无第三方依赖。
-2. 安装 lark-cli 并以用户身份登录：
+```
+/plugin marketplace add MagicYH/cc-plugins
+/plugin install ontology@cc-plugins
+```
+
+要求 Node.js >= 20，无第三方依赖。插件安装后 `bin/ontology` 自动加入 PATH。
+
+## 前置准备：lark-cli 与用户身份登录
+
+1. 安装 lark-cli：
 
    ```bash
    npm install -g @larksuite/cli
-   lark-cli config init
+   ```
+
+2. 配置飞书应用（二选一）：
+
+   ```bash
+   lark-cli config init --new                                  # 新建应用：打开命令打印的链接，在浏览器里完成
+   lark-cli config init --app-id <app_id> --app-secret-stdin   # 已有应用：在本机终端输入 app_secret
+   ```
+
+   app_secret 只在本机终端输入，不要贴进对话。
+
+3. 以用户身份登录，授权以下 scope：
+
+   ```bash
    lark-cli auth login --scope "base:app:create base:table:read base:table:create base:table:update base:field:read base:field:create base:field:update base:view:write_only base:record:read base:record:create base:record:update"
    ```
 
-3. 初始化：`ontology init`，输出里的 `url` 是表格链接。
+   | 用途 | scope |
+   | --- | --- |
+   | 建表、补字段（`init` / `provision` / `schema adopt`） | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
+   | 读写记录 | `base:record:read`、`base:record:create`、`base:record:update` |
 
-## 命令
+   不需要删除权限：插件从不删记录，合并和拒绝都只改状态。
 
-所有命令输出 JSON：成功 `{"ok": true, "data": {...}}`；失败 `{"ok": false, "error": {"code", "message"}}`，退出码 1。
+4. 检查：`lark-cli auth status`，`identities.user.available` 应为 `true`。
+
+## 初始化
+
+| 场景 | 做法 |
+| --- | --- |
+| 首次使用，用示例 schema | `ontology init`，输出里的 `url` 是表格链接 |
+| 首次使用，自定义 schema | 把 `config/ontology.example.json` 复制到 `~/.config/ontology/ontology.json`，修改后再 `ontology init` |
+| 已有表格（换机器、多人共用） | `ontology init --bind <表格链接或 token>` |
+| 改过 schema | `ontology provision`，只补建缺的表和字段，不删 |
+
+`init` 可以重复执行，已有的表和字段不会重建。也可以直接对 Claude 说「初始化 ontology」（`ontology-setup` 技能）。
+
+文件位置：
+
+| 文件 | 默认路径 | 环境变量 |
+| --- | --- | --- |
+| schema | `~/.config/ontology/ontology.json` | `ONTOLOGY_SCHEMA` |
+| 配置（表格 token、表和字段 ID、阈值） | `~/.config/ontology/config.json` | `ONTOLOGY_CONFIG` |
+| lark-cli | `lark-cli` | `ONTOLOGY_LARK_BIN` |
+
+## 日常使用
+
+### 查询（`ontology-query` 技能）
+
+问「谁负责」「依赖什么」「影响哪些服务」时自动使用。Claude 先 `search` 找到 oid，再 `get` 或 `traverse`，回答里附上 oid 方便追问。
+
+### 自动提取（`ontology-extract` 技能）
+
+- **什么时候触发**：对话里出现已定义类型的新对象、新关系或属性变化，而且是确定的事实时，Claude 主动提取；你说「记一下」也会触发。闲聊、假设、还没定下来的说法不提取。
+- **怎么写入**：`schema` → `resolve` 查重 → `ingest`。属性只填空不覆盖，关系只增不删，所以自动写入最坏只会多一条数据。
+- **写完提示**：用一句话告诉你写进了什么、哪些进了候选。
+- **自动写入阈值**：置信度 ≥ `auto_accept_threshold`（默认 0.8）直接写入，否则进候选。改 `~/.config/ontology/config.json` 里的这个值；设为 `1` 则全部进候选、全部人工确认。
+
+以下情况进候选而不直接写：置信度低、新对象和已有对象名称或别名完全相同（疑似重复）、属性和已有值冲突、关系的端点还在候选里。
+
+### 审核候选与合并（`ontology-review` 技能）
+
+对 Claude 说「看看待确认的」「把 A 合并到 B」。对应命令：
+
+```bash
+ontology review [--run <run_id>]           # 列出候选
+ontology accept <候选record_id>... [--as <oid>]   # 采纳；--as 把疑似重复的对象并入已有对象
+ontology reject <候选record_id>...          # 拒绝
+ontology merge <oid> --into <oid>           # 软合并：引用改指向保留对象，被合并的标为「已合并」，不删
+```
+
+Claude 不会替你批量采纳。也可以直接在飞书表格里改数据，手动修改视为人工确认。
+
+### schema 提案
+
+提取到 schema 里没有的类型、属性或关系时，Claude 不会自己建，而是写进「schema 提案」表，同一提案再出现时次数加 1。
+
+```bash
+ontology proposals                                  # 列出待处理提案
+ontology schema adopt <提案record_id>... --dry-run   # 预览：要加的定义和要建的表、列
+ontology schema adopt <提案record_id>...             # 采纳：备份并合进 ontology.json，补建表和字段
+ontology schema reject <提案record_id>...            # 拒绝
+```
+
+一次采纳多条时要么全部成功，要么全部不改；补建失败会回滚 `ontology.json`。
+
+## 当前 schema
+
+类型：
+
+| 类型 | 表名 | oid 前缀 | 属性 |
+| --- | --- | --- | --- |
+| Person | 人员 | `per` | 飞书账号、职责 |
+| PSM | PSM | `psm` | 描述、服务类型、状态、代码仓库 |
+| Pipeline | 部署流水线 | `pipe` | 链接、环境、区域 |
+| Resource | 依赖资源 | `res` | 资源类型、标识、环境；名称写成 `类型:标识`，如 `mysql:payment_db` |
+| Todo | 待办 | `todo` | 状态、截止日期、优先级 |
+
+关系（`traverse --path` 里正反两个名字都能用）：
+
+| 关系 | 方向 | 正向列 / 反向列 |
+| --- | --- | --- |
+| `owns` / `ownedBy` | 人员 → PSM | 负责PSM / 负责人 |
+| `calls` / `calledBy` | PSM → PSM | 调用下游 / 被上游调用（同表，只建单向关联，反向由 CLI 筛选） |
+| `deployedBy` / `deploys` | PSM → 部署流水线 | 部署流水线 / 所属PSM |
+| `dependsOn` / `usedBy` | PSM → 依赖资源 | 依赖资源 / 被依赖于 |
+| `assignedTo` / `todos` | 待办 → 人员 | 处理人 / 待办 |
+| `concerns` / `psmTodos` | 待办 → PSM | 关联PSM / 相关待办 |
+| `concernsResource` / `resourceTodos` | 待办 → 依赖资源 | 关联资源 / 相关待办 |
+
+每张对象表还有系统列：oid、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、创建时间、更新时间。另有三张系统表：候选、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）。
+
+## 命令速查
+
+所有命令输出 JSON：成功 `{"ok": true, "data": {...}}`；失败 `{"ok": false, "error": {"code", "message"}}`，退出码 1。`ontology help` 查看帮助。
 
 | 命令 | 作用 |
 | --- | --- |
-| `init [--bind <链接或token>] [--name <名称>]` | 没有 schema 时复制示例；新建、绑定或复用多维表格，按 schema 建表，写配置。可重复执行 |
+| `init [--bind <链接或token>] [--name <名称>]` | 没有 schema 时复制示例；新建、绑定或复用多维表格，按 schema 建表，写配置 |
 | `provision` | schema 改过后补建表和字段（只增不删；同名不同类型报错） |
-| `schema` | 输出 schema 和每个类型上可走的关系（步） |
-| `schema adopt <提案record_id>... [--dry-run]` | 采纳 schema 提案：备份并合进 `ontology.json`，补建表和字段，提案改为已采纳；失败时回滚 `ontology.json`。`--dry-run` 只返回改动和建表计划 |
+| `schema` | 输出 schema 和每个类型上可走的关系 |
+| `schema adopt <提案record_id>... [--dry-run]` | 采纳 schema 提案 |
 | `schema reject <提案record_id>...` | 拒绝 schema 提案 |
-| `get <oid> [--provenance]` | 读一个对象的属性和关系；已合并的跟随到保留对象；`--provenance` 列出溯源 |
-| `search --type <类型> [--q <关键词>] [--where <属性=值,...>] [--limit 20]` | 按名称和别名搜索（服务端子串粗筛 + 本地打分），按属性精确筛选 |
-| `traverse <oid> --path <步.步...> [--limit 50]` | 沿关系逐跳走，例如 `usedBy.calledBy`、`calls.dependsOn` |
-| `resolve --json '[{"type","name","aliases"}]'` | 查重：每个实体返回同类型里最多 5 个相似对象和匹配分（也可用 `--file`） |
-| `ingest --file <提取结果.json> [--dry-run]` | 校验、查重、按置信度（默认阈值 0.8）分流后写入，记溯源；`--dry-run` 只返回计划。重跑同一输入是幂等的 |
+| `get <oid> [--provenance]` | 读对象的属性和关系；已合并的跟随到保留对象；`--provenance` 列出溯源 |
+| `search --type <类型> [--q <关键词>] [--where <属性key=值,...>] [--limit 20]` | 按名称和别名搜索，按属性精确筛选 |
+| `traverse <oid> --path <步.步...> [--limit 50]` | 沿关系逐跳走，如 `usedBy.calledBy` |
+| `resolve --json '[{"type","name","aliases"}]'`（或 `--file`） | 查重：每个实体返回同类型最多 5 个相似对象和匹配分 |
+| `ingest --file <提取结果.json> [--dry-run]` | 校验、查重、分流后写入并记溯源；重跑同一输入不会重复写 |
 | `review [--run <run_id>]` | 列出待确认的候选 |
-| `accept <候选record_id>... [--as <oid>]` | 采纳候选（置信度记 1）；`--as` 把疑似重复的对象候选并入已有对象 |
+| `accept <候选record_id>... [--as <oid>]` | 采纳候选（置信度记 1） |
 | `reject <候选record_id>...` | 拒绝候选 |
-| `merge <oid> --into <oid>` | 软合并：引用改指向保留对象，别名和空属性并入，冲突进候选，不删记录 |
+| `merge <oid> --into <oid>` | 软合并 |
 | `proposals` | 列出待处理的 schema 提案 |
 
-## 数据模型
+## 常见问题与限制
 
-- 每个类型一张表，主字段是「名称」；系统列：oid（`<前缀>_<8 位>`，如 `psm_k3m9x2a7`）、别名（换行分隔）、记录状态（有效 / 已合并）、合并到、置信度、来源数、创建时间、更新时间。
-- 跨表关系建成双向关联，飞书自动生成反向列；同表关系（PSM 的 `calls`）只建单向关联，反向 `calledBy` 由 CLI 筛选。
-- 系统表：候选（等人确认的对象、属性、关系）、schema 提案、溯源（每次写入的来源、原文、置信度、写入方式）。
-- 写入规则：属性只填空不覆盖，关系只增不删；新对象和已有对象名称或别名完全相同时进候选；限流（99991400 / HTTP 429）时自动退避重试 3 次。
-- 改 schema：采纳提案用 `ontology schema adopt`；其他改动编辑 `~/.config/ontology/ontology.json`，再执行 `ontology provision`。
-
-## 环境变量
-
-| 变量 | 作用 |
-| --- | --- |
-| `ONTOLOGY_SCHEMA` | schema 路径，默认 `~/.config/ontology/ontology.json` |
-| `ONTOLOGY_CONFIG` | 配置路径，默认 `~/.config/ontology/config.json` |
-| `ONTOLOGY_LARK_BIN` | lark-cli 路径，默认 `lark-cli` |
+- **报登录失效或权限错误**：用户 token 约 2 小时过期、会自动刷新，刷新凭证约 7 天有效。过期后重新执行上面第 3 步的 `lark-cli auth login`。
+- **写入慢**：每次飞书调用约 1 秒，一次写 5 个对象 + 5 条关系约 30 秒。
+- **被限流**：遇到 99991400 或 HTTP 429 时自动退避重试 3 次，仍失败会报错，稍后重试即可。
+- **单选属性新增选项**：不支持一键采纳。手动在 `ontology.json` 里给该属性加选项（CLI 按它校验），并在飞书表格里给对应单选列加同名选项；`provision` 不会改已有列的选项。
+- **写入中途中断**：重跑同一输入会补齐数据，但已写入的属性和关系不会补记溯源。
+- **只用用户身份**：数据归你个人，不支持机器人身份。
 
 ## 测试
 
