@@ -76,7 +76,8 @@ export async function merge(ctx, loserOid, keeperOid) {
   const k = keeper.object;
   const l = loser.object;
   const known = new Set([k.name, ...k.aliases].map(normalize));
-  const aliasesAdded = [l.name, ...l.aliases].filter((a) => {
+  // 被合并对象的唯一标识也并入别名，保留对象的标识不变（设计 12.1）
+  const aliasesAdded = [l.name, ...l.aliases, ...(l.key && l.key !== k.key ? [l.key] : [])].filter((a) => {
     const n = normalize(a);
     if (!n || known.has(n)) return false;
     known.add(n);

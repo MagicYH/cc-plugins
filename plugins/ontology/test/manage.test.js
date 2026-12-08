@@ -12,6 +12,12 @@ const L = CELL.writeLink;
 async function setup() {
   const ctx = await initBase();
   const { T } = ctx;
+  // 假通讯录：王五唯一；李雷同名两人（「李雷」新建时进「人员未消歧」候选）
+  ctx.base.state.people.push(
+    { open_id: 'ou_wang', localized_name: '王五', department: '账务' },
+    { open_id: 'ou_li1', localized_name: '李雷', department: '支付' },
+    { open_id: 'ou_li2', localized_name: '李雷', department: '电商' },
+  );
   const [li, han] = await T.Person.batchCreate([
     { 'sys.name': '李雷', 'sys.oid': 'per_00000001', 'sys.state': OK },
     { 'sys.name': '韩梅梅', 'sys.oid': 'per_00000002', 'sys.state': OK },
@@ -39,7 +45,7 @@ async function setup() {
   return ctx;
 }
 
-/** 一次 ingest 产出四种候选：低置信新对象、端点未落地的关系、属性冲突、疑似重复。 */
+/** 一次 ingest 产出四种候选：低置信新对象、端点未落地的关系、属性冲突、人员未消歧（dup）。 */
 async function withCandidates(c) {
   const { out } = await c.ingest({
     objects: [
@@ -91,7 +97,7 @@ test('accept：关系候选要等端点落地；对象候选按记下的 oid 新
   assert.match(again.out.data.results[0].skipped, /已采纳/);
 });
 
-test('accept：属性候选覆盖旧值；疑似重复用 --as 并入已有对象；reject 只改状态', async () => {
+test('accept：属性候选覆盖旧值；人员未消歧用 --as 并入已有对象；reject 只改状态', async () => {
   const c = await setup();
   const ids = await withCandidates(c);
   await c.cli('accept', ids.conflict);

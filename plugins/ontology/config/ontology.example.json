@@ -3,24 +3,29 @@
   "types": {
     "Person": { "name": "人员", "prefix": "per", "properties": {
       "feishu_user": { "name": "飞书账号", "type": "user", "multiple": false },
-      "title": { "name": "职责", "type": "text" } } },
+      "title": { "name": "职责", "type": "text" } },
+      "key": { "from": "feishu_user", "resolve": "feishu_user_search" } },
     "PSM": { "name": "PSM", "prefix": "psm", "properties": {
       "description": { "name": "描述", "type": "text" },
       "kind": { "name": "服务类型", "type": "select", "options": ["RPC", "HTTP", "Job", "Consumer"] },
       "status": { "name": "状态", "type": "select", "options": ["在线", "下线中", "已下线"] },
-      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } } } },
+      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } } },
+      "key": { "from": "name", "normalize": "lower" } },
     "Pipeline": { "name": "部署流水线", "prefix": "pipe", "properties": {
       "url": { "name": "链接", "type": "text", "style": { "type": "url" } },
       "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] },
-      "region": { "name": "区域", "type": "text" } } },
+      "region": { "name": "区域", "type": "text" } },
+      "key": { "from": "url", "normalize": "url", "fallback": "name", "id_prefix": "id:" } },
     "Resource": { "name": "依赖资源", "prefix": "res", "properties": {
       "kind": { "name": "资源类型", "type": "select", "options": ["MySQL", "Redis", "TCC", "MQ", "ES", "对象存储", "其他"] },
       "identifier": { "name": "标识", "type": "text" },
-      "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] } } },
+      "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] } },
+      "key": { "template": "{kind}:{identifier}", "fallback": "name", "normalize": "lower" } },
     "Todo": { "name": "待办", "prefix": "todo", "properties": {
       "status": { "name": "状态", "type": "select", "options": ["待处理", "进行中", "已完成", "已取消"] },
       "due": { "name": "截止日期", "type": "datetime" },
-      "priority": { "name": "优先级", "type": "select", "options": ["P0", "P1", "P2"] } } }
+      "priority": { "name": "优先级", "type": "select", "options": ["P0", "P1", "P2"] } },
+      "key": { "none": true, "dedupe": { "similar_on": "name", "min": 0.8, "same_link": "concerns" } } }
   },
   "links": {
     "owns":             { "from": "Person", "to": "PSM",      "name": "负责PSM",    "inverse": "ownedBy",       "inverse_name": "负责人" },

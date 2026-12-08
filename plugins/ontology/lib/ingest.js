@@ -7,6 +7,12 @@
 // 限制：在写溯源之前中断时，重跑不会为已经写进去的属性和关系补记溯源（新建对象的溯源会补记）。
 //
 // accept（人工采纳候选）复用同一套计划和写入：置信度记 1、写入方式记「人工采纳」、溯源操作记「采纳候选」。
+//
+// 唯一标识（设计 12.1、12.4）：声明了 key 的类型以标识为准——标识命中已有对象就当作这个对象（即使标了 new）；
+// match 指向的对象标识不同进候选（标识冲突）；新对象算不出标识进候选（缺唯一标识 / 人员未消歧）；
+// 标识没命中时仍做「名称或别名完全相同」查重（人员除外，同名不同人以 open_id 区分）。
+// 人工采纳时以人的判断为准：不再因缺标识或标识冲突拦下（标识冲突时按 match 写入，标识不变）。
+// 声明了 key.none + dedupe 的类型（待办）按「标题相似 + 关联同一个对象」查重，放在其他对象之后处理。
 
 import { createHash } from 'node:crypto';
 import { OntologyError, ErrorCode } from './errors.js';
@@ -14,9 +20,14 @@ import { CELL } from './table.js';
 import { newOid, typeOfOid } from './oid.js';
 import { ACTIVE } from './objects.js';
 import { coerceProperty, isEmptyValue, displayOf, sameValue } from './values.js';
-import { normalize } from './resolve.js';
+import { normalize, rankCandidates } from './resolve.js';
+import { keySpecOf, dedupeSpecOf, needsUserSearch, computeKey } from './key.js';
+import { searchPeople } from './people.js';
 
-export const REASON = Object.freeze({ LOW: '低置信', DUP: '疑似重复', CONFLICT: '属性冲突', ENDPOINT: '端点未落地' });
+export const REASON = Object.freeze({
+  LOW: '低置信', DUP: '疑似重复', CONFLICT: '属性冲突', ENDPOINT: '端点未落地',
+  KEY_CONFLICT: '标识冲突', NO_KEY: '缺唯一标识', PERSON: '人员未消歧',
+});
 const AUTO = '自动';
 export const MANUAL = '人工采纳';
 const SOURCE_KINDS = ['对话', '手工'];
@@ -126,9 +137,9 @@ export async function planIngest(ctx, input, opts) {
     }
     return working.get(object.oid);
   };
-  const newEntry = (type, oid, name) => {
-    const e = { type, oid, record_id: null, row: null, created: true, values: {}, prov: [], links: {}, confidence: null,
-      obj: { oid, name, aliases: [], properties: {}, confidence: null, source_count: 0 } };
+  const newEntry = (type, oid, name, key) => {
+    const e = { type, oid, record_id: null, row: null, created: true, values: key ? { 'sys.key': key } : {}, prov: [], links: {}, confidence: null,
+      obj: { oid, name, key: key ?? null, aliases: [], properties: {}, confidence: null, source_count: 0 } };
     working.set(oid, e);
     return e;
   };
@@ -155,10 +166,46 @@ export async function planIngest(ctx, input, opts) {
     }
   };
 
-  const report = { objects: [], unchanged: [], links: [] };
+  /**
+   * 待办查重（设计 12.1）：输入里这一项经 dedupe.same_link 关联的对象（ref 或 oid）都已落地时，
+   * 在同样关联了它们的已有对象里找标题相似度 ≥ min 的；没有关联对象时不查重。
+   */
+  async function similarByLink(o, dedupe) {
+    const def = schema.links?.[dedupe.same_link];
+    const ends = links.flatMap((l) => {
+      if (l?.type === dedupe.same_link && l.from === o.ref) return [l.to];
+      if (l?.type === def?.inverse && l.to === o.ref) return [l.from];
+      return [];
+    });
+    const ids = [];
+    for (const x of ends) {
+      const st = states.get(x);
+      const e = st ? (st.status === 'landed' ? working.get(st.oid) : null) : /^[a-z]{2,8}_[0-9a-z]{8}$/.test(x) ? await load(x) : null;
+      if (e?.record_id) ids.push({ id: e.record_id });
+    }
+    if (!ids.length) return null;
+    const rows = await store.table(o.type).list({ logic: 'and', conditions: [[`link.${dedupe.same_link}`, 'intersects', ids]] });
+    const [best] = rankCandidates({ name: o.name, aliases: o.aliases ?? [] }, rows.map((r) => store.toObject(o.type, r)).filter(store.active), { min: dedupe.min ?? 0.8, top: 1 });
+    return best?.record ?? null;
+  }
 
-  // 一、对象
-  for (const [i, o] of objects.entries()) {
+  const report = { objects: [], unchanged: [], links: [] };
+  const keysInRun = new Map(); // 类型 + 标识 → 本次新建的 oid，同一输入里两项算出同一个标识时只建一个
+
+  // 人员消歧：要新建、没给 open_id 的人员，一次批量搜索（每次最多 20 个名字）
+  const people = new Map();
+  const toSearch = [];
+  for (const o of objects) {
+    const spec = keySpecOf(schema, o?.type);
+    if (!needsUserSearch(spec) || o.match !== 'new' || o.properties?.[spec.from] !== undefined) continue;
+    if (!(await load(opts.plannedOids?.[o.ref] ?? plannedOid(schema.types[o.type].prefix, runId, o.ref)))) toSearch.push(o.name);
+  }
+  if (toSearch.length) for (const [n, r] of await searchPeople(ctx.run, toSearch)) people.set(n, r);
+
+  // 一、对象：按相似度查重的类型（待办）放在最后，它要用到关联对象的落地结果
+  const order = [...objects.entries()].sort(([, a], [, b]) => Number(!!dedupeSpecOf(schema, a.type)) - Number(!!dedupeSpecOf(schema, b.type)));
+  const position = new Map(objects.map((o, i) => [o.ref, i]));
+  for (const [i, o] of order) {
     const at = `objects[${i}]`;
     const typeDef = schema.types[o.type];
     if (!typeDef) {
@@ -181,15 +228,62 @@ export async function planIngest(ctx, input, opts) {
       }
       props[k] = { def, raw: v, ...c };
     }
+
+    // 唯一标识
+    const spec = keySpecOf(schema, o.type);
+    let itemKey = null;
+    let person = null; // 人员搜索没有唯一命中时的结果
+    if (needsUserSearch(spec)) {
+      const def = typeDef.properties[spec.from];
+      if (props[spec.from]) itemKey = props[spec.from].display;
+      else if (o.match === 'new' && people.has(o.name.trim())) {
+        const r = people.get(o.name.trim());
+        if (r.open_id) {
+          itemKey = r.open_id;
+          props[spec.from] = { def, raw: r.open_id, ...coerceProperty(def, r.open_id) };
+        } else person = r;
+      }
+    } else if (spec) {
+      const { key, parsed } = computeKey(spec, { name: o.name, properties: Object.fromEntries(Object.entries(props).map(([k, p]) => [k, p.display])) });
+      itemKey = key;
+      // 按模板从名称拆出的属性（如 mysql:payment_db 的资源类型和标识）补进空属性；单选按选项名不区分大小写对上
+      for (const [k, v] of Object.entries(parsed ?? {})) {
+        const def = typeDef.properties?.[k];
+        if (!def || props[k]) continue;
+        const value = def.type === 'select' ? (def.options ?? []).map((x) => (typeof x === 'string' ? x : x.name)).find((n) => n.toLowerCase() === v.toLowerCase()) : v;
+        const c = value === undefined ? { ok: false } : coerceProperty(def, value);
+        if (c.ok) props[k] = { def, raw: value, ...c };
+      }
+    }
     const validProps = Object.fromEntries(Object.entries(props).map(([k, p]) => [k, p.raw]));
     const item = { ...o, properties: validProps };
 
     // 目标对象：已有 oid，或本次（含之前中断的同一 run）新建的对象
     let target = null;
     let oid;
+    let matchByKey = false;
     if (o.match === 'new') {
       oid = opts.plannedOids?.[o.ref] ?? plannedOid(typeDef.prefix, runId, o.ref);
       target = await load(oid);
+      if (!target && itemKey) {
+        const inRun = keysInRun.get(`${o.type}\n${itemKey}`);
+        const hit = inRun ? working.get(inRun) : await store.findByKey(o.type, itemKey).then((h) => h && entryOf(h));
+        if (hit) {
+          target = hit;
+          oid = hit.oid;
+          matchByKey = true;
+          item.match = oid;
+        }
+      }
+      if (!target && spec && !itemKey && mode !== MANUAL) {
+        const reason = person ? REASON.PERSON : REASON.NO_KEY;
+        const note = person
+          ? person.error ? `人员搜索失败：${person.error}` : person.hits.length ? `同名 ${person.hits.length}${person.more ? '+' : ''} 人，待选` : '飞书里搜不到同名的人'
+          : '算不出唯一标识';
+        addCandidate({ ref: o.ref, row: candidateRow({ summary: `新建 ${typeName(o.type)}：${o.name}（${note}）`, kind: '对象', reason, content: { kind: 'object', oid, item, ...(person ? { people: person } : {}) }, confidence: o.confidence, evidence }) });
+        states.set(o.ref, { status: 'candidate', type: o.type, oid, name: o.name });
+        continue;
+      }
     } else {
       let matchType;
       try {
@@ -211,6 +305,15 @@ export async function planIngest(ctx, input, opts) {
         continue;
       }
       oid = target.oid;
+      if (itemKey && mode !== MANUAL) {
+        const holder = target.obj.key ? null : await store.findByKey(o.type, itemKey);
+        if ((target.obj.key && target.obj.key !== itemKey) || (holder && holder.object.oid !== oid)) {
+          const other = target.obj.key ? `${oid} 的标识是 ${target.obj.key}` : `标识 ${itemKey} 属于 ${holder.object.oid}`;
+          addCandidate({ ref: o.ref, row: candidateRow({ summary: `对象 ${typeName(o.type)}：${o.name}（标识冲突：算出 ${itemKey}，${other}）`, kind: '对象', reason: REASON.KEY_CONFLICT, suspect: holder?.object.oid ?? oid, content: { kind: 'object', oid, item, key: itemKey, existing_key: target.obj.key ?? null, key_holder: holder?.object.oid ?? null }, confidence: o.confidence, evidence }) });
+          states.set(o.ref, { status: 'candidate', type: o.type, oid, name: o.name });
+          continue;
+        }
+      }
     }
 
     if (o.confidence < threshold) {
@@ -218,7 +321,18 @@ export async function planIngest(ctx, input, opts) {
       states.set(o.ref, { status: 'candidate', type: o.type, oid, name: o.name });
       continue;
     }
-    if (!target && !opts.skipDuplicateCheck) {
+    const dedupe = dedupeSpecOf(schema, o.type);
+    if (!target && !opts.skipDuplicateCheck && dedupe) {
+      const dup = await similarByLink(o, dedupe);
+      if (dup) {
+        addCandidate({ ref: o.ref, row: candidateRow({ summary: `新建 ${typeName(o.type)}：${o.name}（疑似重复 ${dup.oid}）`, kind: '对象', reason: REASON.DUP, suspect: dup.oid, content: { kind: 'object', oid, item }, confidence: o.confidence, evidence }) });
+        states.set(o.ref, { status: 'candidate', type: o.type, oid, name: o.name });
+        continue;
+      }
+    }
+    // 「名称或别名完全相同」查重：没有声明 key 的类型，以及标识没命中的 PSM、资源这类（口头说法撞上已有对象的别名，
+    // 多半是同一个对象）；人员以 open_id 为准（同名不同人很常见），待办走上面的相似度查重
+    if (!target && !opts.skipDuplicateCheck && !dedupe && !needsUserSearch(spec)) {
       const dup = (await store.similar(o.type, { name: o.name, aliases: o.aliases ?? [] })).find((c) => c.exact);
       if (dup) {
         addCandidate({ ref: o.ref, row: candidateRow({ summary: `新建 ${typeName(o.type)}：${o.name}（疑似重复 ${dup.record.oid}）`, kind: '对象', reason: REASON.DUP, suspect: dup.record.oid, content: { kind: 'object', oid, item }, confidence: o.confidence, evidence }) });
@@ -229,9 +343,19 @@ export async function planIngest(ctx, input, opts) {
 
     const created = !target;
     // 之前中断的同一 run 已经建好的对象：补记新建溯源（已记过的去重时丢掉）
-    const createdInRun = !created && o.match === 'new';
-    if (!target) target = newEntry(o.type, oid, o.name);
+    const createdInRun = !created && o.match === 'new' && !matchByKey;
+    if (!target) {
+      target = newEntry(o.type, oid, o.name, itemKey);
+      if (itemKey) keysInRun.set(`${o.type}\n${itemKey}`, oid);
+    }
     const changes = [];
+    // 已有对象还没有标识（P4a 之前建的）时补上；标识冲突已在前面拦下
+    if (!created && itemKey && !target.obj.key) {
+      target.obj.key = itemKey;
+      target.values['sys.key'] = itemKey;
+      changes.push('key');
+      addProv(target, '设属性', 'key', itemKey, `${oid}.key = ${itemKey}`, o.confidence, evidence);
+    }
     // 别名：名称不同的说法都并入别名，查重时更准
     const known = new Set([target.obj.name, ...target.obj.aliases].map(normalize));
     const added = [o.name, ...(o.aliases ?? [])].map((a) => a.trim()).filter((a) => {
@@ -266,10 +390,14 @@ export async function planIngest(ctx, input, opts) {
     }
     target.confidence = Math.max(target.confidence ?? 0, o.confidence);
     states.set(o.ref, { status: 'landed', type: o.type, oid, name: target.obj.name });
+    const by = matchByKey ? { match_by: 'key' } : {};
     if (created) report.objects.push({ ref: o.ref, oid, name: target.obj.name, created: true });
-    else if (changes.length) report.objects.push({ ref: o.ref, oid, name: target.obj.name, created: false, changes });
-    else report.unchanged.push({ ref: o.ref, oid, name: target.obj.name });
+    else if (changes.length) report.objects.push({ ref: o.ref, oid, name: target.obj.name, created: false, changes, ...by });
+    else report.unchanged.push({ ref: o.ref, oid, name: target.obj.name, ...by });
   }
+  const byInput = (a, b) => position.get(a.ref) - position.get(b.ref);
+  report.objects.sort(byInput);
+  report.unchanged.sort(byInput);
 
   // 二、关系
   for (const [i, l] of links.entries()) {

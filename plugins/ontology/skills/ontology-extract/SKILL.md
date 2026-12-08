@@ -13,12 +13,14 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
 
 1. **读 schema**：`ontology schema`，确认有哪些类型、属性（单选的可选值）和关系。只提取 schema 里有的东西。
 2. **提取**：从对话里找出对象和关系。
-   - 资源名称写成 `类型:标识`，例如 `mysql:payment_db`、`redis:pay_session`、`tcc:payment.core.api`。
-   - PSM 用完整名称（`payment.core.api`），对话里的简写放进 `aliases`。
-   - 人员的飞书账号只有在对话里明确给出 open_id（`ou_` 开头）时才填。
-3. **查重**：`ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}, ...]'`，每个实体返回同类型里最多 5 个相似对象（`score` 为 1 / `exact` 为 true 表示名称或别名完全相同）。逐个判断：
+   - 每个类型有唯一标识（`ontology schema` 里各类型的 `key`），CLI 以标识为准对齐对象，所以名称要能算出标识：
+     - 资源名称写成 `类型:标识`，例如 `mysql:payment_db`、`redis:pay_session`、`tcc:payment.core.api`（或填 `kind`、`identifier` 属性）。只知道「payment_db」、不知道资源类型时，先用 `resolve` 对到已有资源；对不上就照写，CLI 会把它放进候选（缺唯一标识）。
+     - PSM 用完整名称（`payment.core.api`），对话里的简写放进 `aliases`。
+     - 流水线填 `url` 属性（链接），或名称写流水线 ID；只有口头叫法时会进候选。
+     - 人员写人名即可，CLI 用飞书用户搜索换成 open_id：唯一同名才写入，同名多人或搜不到进候选（人员未消歧），由用户选。对话里明确给出 open_id（`ou_` 开头）时填进 `feishu_user`。
+3. **查重**：`ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}, ...]'`（可带 `properties`）。先按唯一标识精确查找：命中时只返回这一个（`match_by: "key"`），直接用它的 oid；否则返回同类型里最多 5 个相似对象，各自带 `key`（`score` 为 1 / `exact` 为 true 表示名称或别名完全相同）。逐个判断：
    - 是已有对象 → `match` 填它的 oid。
-   - 确实是新对象 → `match` 填 `"new"`。
+   - 确实是新对象 → `match` 填 `"new"`。即使填了 new，标识和已有对象相同时 CLI 也会当作那个对象（输出里标 `match_by: "key"`）。
    - 拿不准是不是同一个 → 仍填 `"new"`，并把置信度压到 0.8 以下，让它进候选给人看。
 4. **写入**：把结果写进临时文件，执行 `ontology ingest --file /tmp/ontology-extract.json`。格式：
 
@@ -47,9 +49,10 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
      - 新类型：`{"Alert": {"name": "告警", "prefix": "alt", "properties": {...}}}`（prefix 2～8 个小写字母，不能和已有类型重复）
      - 新属性：`{"type": "<类型key>", "properties": {"<属性key>": {"name": "列名", "type": "text"}}}`
      - 新关系：`{"raises": {"from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM"}}`
-     - 属性 type 只能是 text / number / select（要带 options）/ datetime / user / checkbox。单选新增选项不支持一键采纳，`title` 里写清楚，由用户手动处理。
+     - 属性 type 只能是 text / number / select（要带 options）/ datetime / user / checkbox。单选新增选项不支持一键采纳，`title` 里写清楚，由用户在 `ontology.json` 里加选项后执行 `ontology provision`。
    - 不确定格式时先加 `--dry-run` 看计划，不会写入。
 5. **处理结果**：
+   - `candidates` 里的 `标识冲突`（`match` 指向的对象标识和算出的不同）、`缺唯一标识`、`人员未消歧`：不要自己改写重试，告诉用户由 `ontology-review` 处理。
    - `rejected` 里的 `schema_violation`：改写成 `schema_proposals` 再 ingest 一次；`invalid_args` / `invalid_value`：修正后重试。
    - 命令失败时报错里会写明失败的步骤；重跑同一个文件是幂等的，不会重复新建。
 

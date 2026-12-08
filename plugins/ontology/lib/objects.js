@@ -1,4 +1,4 @@
-// 对象表的读取：原始行 → 对象视图，按 oid 查对象（跟随「合并到」），批量取关系两端的名称，按名称查相似对象；
+// 对象表的读取：原始行 → 对象视图，按 oid 或唯一标识查对象（跟随「合并到」），批量取关系两端的名称，按名称查相似对象；
 // 以及三张系统表（候选、schema 提案、溯源）的读写入口。
 
 import { OntologyError, ErrorCode } from './errors.js';
@@ -64,6 +64,7 @@ export function createStore({ run, config, schema, templates }) {
     for (const key of Object.keys(schema.types[type].properties ?? {})) properties[key] = v[`prop.${key}`];
     return {
       oid: v['sys.oid'],
+      key: v['sys.key'] || null,
       type,
       name: v['sys.name'],
       aliases: (v['sys.aliases'] ?? '').split('\n').map((s) => s.trim()).filter(Boolean),
@@ -97,6 +98,16 @@ export function createStore({ run, config, schema, templates }) {
       current = object.merged_into;
     }
     throw new OntologyError(ErrorCode.INTERNAL, `${oid} 的「合并到」链超过 5 跳，可能成环：${mergedFrom.join(' → ')}`);
+  }
+
+  /**
+   * 按唯一标识找对象（设计 12.1），有多条时优先取有效的；已合并的沿「合并到」跟随。找不到返回 null。
+   * @returns {Promise<{type: string, row: object, object: object, merged_from: string[]}|null>}
+   */
+  async function findByKey(type, key) {
+    const objects = (await table(type).findBy('sys.key', key)).map((r) => toObject(type, r));
+    const hit = objects.find(active) ?? objects[0];
+    return hit ? findByOid(hit.oid) : null;
   }
 
   /**
@@ -155,5 +166,5 @@ export function createStore({ run, config, schema, templates }) {
     return rankCandidates(query, objects, { min, top });
   }
 
-  return { table, system, readSystem, toObject, active, findByOid, stepRows, linksOf, similar };
+  return { table, system, readSystem, toObject, active, findByOid, findByKey, stepRows, linksOf, similar };
 }

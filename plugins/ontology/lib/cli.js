@@ -17,13 +17,19 @@ const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行
                                               提案改为已采纳；失败时回滚 ontology.json。--dry-run 只返回改动和建表计划
   schema reject <提案record_id>...               拒绝 schema 提案，不动 schema
   get <oid> [--provenance]                    读一个对象：属性、各关系两端的 oid 和名称；已合并的跟随到保留对象
+  get --key <类型>:<标识> [--provenance]       按唯一标识读，例如 get --key Resource:mysql:payment_db
   search --type <类型> [--q <关键词>] [--where <属性key=值,...>] [--limit 20]
                                               按名称和别名搜索（服务端子串粗筛 + 本地打分），--where 精确筛选属性
   traverse <oid> --path <步.步...> [--limit 50] 沿关系逐跳走，正反两个方向的名字都能用，例如 usedBy.calledBy
-  resolve --json '[{"type","name","aliases"}]'  每个实体返回同类型里最多 5 个相似对象和匹配分（也可用 --file）
-  ingest --file <提取结果.json> [--dry-run]     校验、查重、按置信度分流后写入；--dry-run 只返回计划
+  resolve --json '[{"type","name","aliases","properties"}]'
+                                              先按唯一标识精确查找（命中只返回它，match_by: key）；否则返回
+                                              同类型里最多 5 个相似对象和匹配分（也可用 --file）
+  ingest --file <提取结果.json> [--dry-run]     校验、按唯一标识对齐（人名经飞书用户搜索换成 open_id）、查重、
+                                              按置信度分流后写入；--dry-run 只返回计划
   review [--run <run_id>]                       列出待确认的候选
-  accept <候选record_id>... [--as <oid>]         采纳候选（置信度记 1）；--as 把对象候选并入已有对象
+  accept <候选record_id>... [--as <oid>] [--open-id <ou_...>]
+                                              采纳候选（置信度记 1）；--as 把对象候选并入已有对象；
+                                              --open-id 给「人员未消歧」的候选指定是谁
   reject <候选record_id>...                      拒绝候选
   merge <oid> --into <oid>                      软合并：引用改指向保留对象，别名和空属性并入，不删记录
   proposals                                     列出待处理的 schema 提案

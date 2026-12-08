@@ -130,7 +130,7 @@ sequenceDiagram
 | 超出 schema | 类型、属性或关系不在 `ontology.json` 里，或单选值不在选项里 | 拒绝写入这一项（只拒绝出问题的属性，对象其余部分照常写入；端点本身被拒绝的关系也拒绝，返回 `endpoint_rejected`） | 返回 `schema_violation`；Claude 应改写成 `schema_proposals` 项 |
 | schema 提案 | 输入里带 `schema_proposals` | 写进提案表，状态为「待处理」 | 不改 schema，也不建字段 |
 
-P4 在这张表上新增「唯一标识命中」「标识冲突」「缺唯一标识」「再确认」「变更操作」五种情况，并收窄「强制进候选」的适用范围，见 12.4。
+P4 在这张表上新增「唯一标识命中」「标识冲突」「缺唯一标识」「再确认」「变更操作」五种情况，并调整「强制进候选」的适用范围，见 12.4。
 
 属性只填空不覆盖，关系只增不删。关系类型也可以写反向名（如 `ownedBy`），CLI 换成正向关系并交换两端。关联单元格的写入是整列覆盖（P0 实测），所以加关系时 CLI 先读出当前列表、取并集再写回。删除和改错一律走人工（直接在飞书里改，或者 `ontology review` 拒绝候选）。这样自动写入最坏只会多出一条数据，不会抹掉正确的数据。
 
@@ -438,7 +438,7 @@ plugins/ontology/
 | P1 存储和检索（**已完成**） | schema、init/provision、get/search/traverse、query 技能 | 用示例 schema 建出 5 张对象表和 3 张系统表，traverse 两跳正确（含 PSM 自关联 `calls`） |
 | P2 提取和管理（**已完成**） | resolve、ingest、候选、溯源、review/accept/reject、merge、extract/review 技能；限流退避重试 | 4.3 节表格里的每种情况都有单元测试；在真实对话里端到端跑通一次 |
 | P3 schema 演进（**已完成**） | proposals、schema adopt / reject、setup 和 review 技能 | 采纳一条「新属性」提案后，字段自动建好 |
-| P4 质量底座 | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
+| P4 质量底座（P4a **已完成**） | 唯一标识 → 时效性 → 问题采集，按这个顺序实现（见第 12 节） | 见 12.7 |
 | P5 性能 | 本地索引缓存（按「更新时间」增量刷新） | 单类型 1 万个对象时，`resolve` 不再全表读取 |
 | P6 Action | 带前置校验的业务操作，例如「PSM 下线」要求已没有上游仍在调用它 | 另写设计 |
 
@@ -493,7 +493,7 @@ P3 实测补充：在测试表格里一次采纳「新属性」「新类型」�
 { "types": {
   "PSM":      { "...": "...", "key": { "from": "name", "normalize": "lower" } },
   "Resource": { "...": "...", "key": { "template": "{kind}:{identifier}", "fallback": "name", "normalize": "lower" } },
-  "Pipeline": { "...": "...", "key": { "from": "url", "normalize": "url", "id_prefix": "id:" } },
+  "Pipeline": { "...": "...", "key": { "from": "url", "normalize": "url", "fallback": "name", "id_prefix": "id:" } },
   "Person":   { "...": "...", "key": { "from": "feishu_user", "resolve": "feishu_user_search" } },
   "Todo":     { "...": "...", "key": { "none": true, "dedupe": { "similar_on": "name", "min": 0.8, "same_link": "concerns" } } }
 } }
@@ -506,7 +506,8 @@ P3 实测补充：在测试表格里一次采纳「新属性」「新类型」�
 **写入**：
 
 - `resolve` 先对每个实体算标识，在对应类型表按「唯一标识」`==` 精确查找（P0 实测 `==` 可用）；命中就返回 `{"oid", "score": 1, "match_by": "key"}`，不再打分。算不出标识、或标识没命中时，才走 5.1 的模糊打分，返回的候选里带上各自的标识，供 Claude 判断「payment.core 指的是不是 payment.core.api」。
-- `ingest` 以标识为准：标识命中已有对象，就当作这个对象，即使 Claude 标了 `new`；Claude 给的 `match` 和标识命中的对象不一致时进候选（标识冲突）；需要标识的类型算不出标识时不新建，进候选（缺唯一标识）。
+- `ingest` 以标识为准：标识命中已有对象，就当作这个对象，即使 Claude 标了 `new`；Claude 给的 `match` 和标识命中的对象不一致时进候选（标识冲突）；需要标识的类型算不出标识时不新建，进候选（缺唯一标识）。流水线的 `url` 为空时用名称兜底：名称是链接或只由字母、数字、`-`、`_` 组成的 ID 时才算得出，口头叫法（「支付流水线」）算不出。资源按模板从名称拆出的资源类型、标识，会补进空属性。同一输入里两项算出同一个标识时只建一个。
+- 人工采纳（`accept`）以人的判断为准：缺唯一标识时按原样新建（不带标识）；标识冲突时按 `match` 写入，标识不变；其实是标识命中的那个对象时用 `--as`。
 - 标识命中的是已合并对象时，跟随「合并到」写到保留对象上。合并时，被合并对象的标识写进保留对象的别名，保留对象的标识不变。
 - 待办：标题和已有待办的二元组相似度 ≥ 0.8，且关联了同一个 PSM，才进候选（疑似重复）；否则新建。
 
@@ -516,9 +517,10 @@ P3 实测补充：在测试表格里一次采纳「新属性」「新类型」�
 lark-cli contact +search-user --as user --queries "李雷,韩梅梅" --exclude-external-users
 ```
 
-- `--queries` 一次最多 20 个名字，结果里每条带 `matched_query`、`open_id`、部门、企业邮箱和 `chat_recency_hint`（最近是否聊过）。
+- `--queries` 一次最多 20 个名字，结果里每条带 `matched_query`、`open_id`、`localized_name`、部门、企业邮箱和 `has_chatted`（是否私聊过）；`data.queries[]` 每个名字一条 `{query, has_more, error?}`。
+- 搜索是关键词模糊匹配（P4a 实测：搜「陈浩」返回 20 条姓名含「陈浩」的人且 `has_more` 为 true），所以只认 `localized_name` 和人名完全相同的；`has_more` 为 true 时可能还有同名的人没返回，按不唯一处理。实现加了 `--page-size 30`。
 - 恰好 1 条命中：标识记 open_id，同时填「飞书账号」属性。
-- 0 条或多条命中：不自动挑，进候选（人员未消歧），候选内容附上所有命中的姓名、部门、邮箱前缀和是否聊过，由用户在 `review` 时选；`accept <候选> --open-id ou_xxx` 按选定的人写入。
+- 0 条或多条命中、或搜索失败（如缺 scope）：不自动挑，进候选（人员未消歧），候选内容附上所有命中的姓名、部门、邮箱前缀和是否聊过，由用户在 `review` 时选；`accept <候选> --open-id ou_xxx` 按选定的人写入。
 - 前置授权：需要 `contact:user:search`。2026-12-08 实测，当前登录缺这个 scope，报错原文为 `missing required scope(s): contact:user:search`。用户需要执行一次 `lark-cli auth login --scope "contact:user:search"` 补授权，README 的 scope 列表同步加上。
 
 ### 12.2 时效性
@@ -621,7 +623,7 @@ ontology log-question --json '{
 | 再确认 | 事实已存在，置信度 ≥ 阈值，溯源里没有当前 run_id | 写「再确认」溯源，刷新核实时间 | 列在 `reconfirmed` |
 | 变更操作 | 输入里的 `ops` | 不执行 | 进候选，种类「变更」，原因「变更待确认」 |
 
-原「强制进候选」（Claude 标了 `new`，但名称或别名完全相同）只对没有声明 `key` 的类型生效。
+原「强制进候选」（Claude 标了 `new`，但名称或别名完全相同）保留给没有声明 `key` 的类型，以及标识没命中的 PSM、资源、流水线（口头说法撞上已有对象的别名，多半是同一个对象，实现时保留了这道兜底）；人员以 open_id 为准不做（同名不同人很常见），待办改用相似度查重。
 
 ### 12.5 字段和表的变化
 
@@ -651,7 +653,7 @@ ontology log-question --json '{
 | 处理状态 | 单选 | 待处理 / 已转提案 / 已补充 / 已忽略 |
 | 提问时间 | 创建时间（自动） | |
 
-`provision` 要补的：对象表的 3 个字段、问题记录表，以及候选和溯源**已有单选列的新选项**。一期 `provision` 不更新已有列的选项（见 README），P4 要给系统表的单选列加上「追加选项」（`+field-update`，只增不删），实现时先实测。
+`provision` 要补的：对象表的 3 个字段、问题记录表，以及候选和溯源**已有单选列的新选项**。P4a 实测：写入不在选项里的单选值报 `800030005 not_found`，必须先补选项；`+field-update --field-id F --yes --json '<完整字段定义>'` 是 PUT 语义，带上已有选项再追加新的即可，已有记录的取值不受影响。`provision` 据此对所有已有单选列（系统表和对象表的属性）补缺的选项，只增不删，输出在 `created.options`；用户在 `ontology.json` 里给单选属性加选项后执行 `provision` 即可，不必再去飞书手工加。P4a 只补「唯一标识」字段和候选「原因」的三个新选项，其余随 P4b、P4c 补。
 
 ### 12.6 命令和技能的变化
 
@@ -677,7 +679,7 @@ ontology log-question --json '{
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
-| P4a 唯一标识 | `key` 配置、标识计算和归一化、resolve 和 ingest 按标识对齐、人员搜索、`get --key`、provision 补字段和单选选项 | 同一资源用「payment_db」「mysql 的 payment_db」两种说法提取两次，只有一个对象；人员同名进候选，`accept --open-id` 写入正确 |
+| P4a 唯一标识（**已完成**） | `key` 配置、标识计算和归一化、resolve 和 ingest 按标识对齐、人员搜索、`get --key`、provision 补字段和单选选项 | 同一资源用「payment_db」「mysql 的 payment_db」两种说法提取两次，只有一个对象；人员同名进候选，`accept --open-id` 写入正确 |
 | P4b 时效性 | 核实时间和关系核实缓存、再确认、`freshness`、查询标注、`ops` 和变更候选、`check --stale`、`confirm`、`unlink` | 新 run 再次提到已有关系时刷新时间，同 run 重跑不变；把 `owns` 过期天数调成 0 后，`get` 标出 stale；`replace` 候选采纳后负责人被换掉，反向列同步 |
 | P4c 问题采集 | 问题记录表、`log-question`、`gaps`、`gaps propose`、`gaps resolve`、技能改动 | 记 3 条同类「缺关系」问题后，`gaps` 合成一组，`gaps propose` 生成的提案能被 `schema adopt --dry-run` 解析 |
 
@@ -689,7 +691,7 @@ ontology log-question --json '{
 | 标识规则以后要改 | 已存的标识和新规则算出的不一致，导致对不上 | 规则写在 `ontology.json`；改规则需要重算全部标识，P4 不提供工具，当前表格为空，影响小 |
 | 人员搜索 | 缺 `contact:user:search` 会直接失败；同名常见 | 补授权后再用；不自动挑人，进候选由用户选；外部联系人默认排除 |
 | 关系核实缓存和溯源不一致 | 在飞书里手改关系不会更新缓存 | 缓存只用于标注；`check --rebuild-verified` 从溯源重建；手工加的关系按「未核实」处理，会进过期清单 |
-| 单选列追加选项 | `provision` 目前不改已有列；接口行为未实测 | P4a 先实测 `+field-update` 追加选项；不可行时退回为手工在飞书里加，并在 `provision` 输出里列出缺的选项 |
+| 单选列追加选项 | 写入不在选项里的单选值会失败 | P4a 已实测 `+field-update` 可追加（见 12.5），`provision` 自动补 |
 | 调用变多、变慢 | 再确认要多写溯源；每个问题多一次 `log-question`；人员搜索多一次调用 | 再确认的溯源和缓存更新批量写；`--queries` 一次搜多个名字；单次 ingest 仍控制在 50 个对象以内 |
 | 过期误报 | 稳定的事实也会定期被问 | 过期天数按关系分别设；用户确认一次就续期；只在查询碰到时问，不主动打扰 |
 

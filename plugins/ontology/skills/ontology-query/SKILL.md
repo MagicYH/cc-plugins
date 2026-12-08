@@ -15,7 +15,7 @@ description: 查询 ontology（飞书多维表格里的人员、PSM、部署流�
    - 部署流水线：`deploys`（所属 PSM）
    - 依赖资源：`usedBy`（依赖它的 PSM）、`resourceTodos`（相关待办）
    - 待办：`assignedTo`（处理人）、`concerns`（关联 PSM）、`concernsResource`（关联资源）
-2. **先找到对象的 oid**：`ontology search --type <类型> --q <名称或别名片段>`。
+2. **先找到对象的 oid**：知道完整标识时直接 `ontology get --key <类型>:<标识>`（如 `get --key PSM:payment.core.api`、`get --key Resource:mysql:payment_db`，大小写不敏感）；否则 `ontology search --type <类型> --q <名称或别名片段>`。
    - 结果按 `score` 降序，1 表示名称或别名完全相同。多个结果都像时，把候选列给用户确认，不要自己挑。
    - 按属性筛：`--where status=在线` 或 `--where kind=RPC,status=在线`（只支持文本、数字、单选属性）。
    - 资源名称约定为 `类型:标识`，例如 `mysql:payment_db`，搜 `payment_db` 即可。

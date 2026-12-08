@@ -2,6 +2,7 @@
   "object_fields": {
     "name": { "name": "名称", "type": "text" },
     "oid": { "name": "oid", "type": "text" },
+    "key": { "name": "唯一标识", "type": "text" },
     "aliases": { "name": "别名", "type": "text" },
     "state": { "name": "记录状态", "type": "select", "multiple": false, "options": [{ "name": "有效", "hue": "Green" }, { "name": "已合并", "hue": "Gray" }] },
     "merged_into": { "name": "合并到", "type": "text" },
@@ -17,7 +18,7 @@
         "summary": { "name": "摘要", "type": "text" },
         "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "对象", "hue": "Blue" }, { "name": "属性", "hue": "Purple" }, { "name": "关系", "hue": "Turquoise" }] },
         "content": { "name": "内容", "type": "text" },
-        "reason": { "name": "原因", "type": "select", "multiple": false, "options": [{ "name": "低置信", "hue": "Orange" }, { "name": "疑似重复", "hue": "Red" }, { "name": "属性冲突", "hue": "Purple" }, { "name": "端点未落地", "hue": "Gray" }] },
+        "reason": { "name": "原因", "type": "select", "multiple": false, "options": [{ "name": "低置信", "hue": "Orange" }, { "name": "疑似重复", "hue": "Red" }, { "name": "属性冲突", "hue": "Purple" }, { "name": "端点未落地", "hue": "Gray" }, { "name": "标识冲突", "hue": "Yellow" }, { "name": "缺唯一标识", "hue": "Wathet" }, { "name": "人员未消歧", "hue": "Carmine" }] },
         "suspect": { "name": "疑似对象", "type": "text" },
         "confidence": { "name": "置信度", "type": "number" },
         "excerpt": { "name": "原文摘录", "type": "text" },

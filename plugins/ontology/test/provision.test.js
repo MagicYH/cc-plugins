@@ -53,7 +53,7 @@ test('init：没有 schema 时复制示例；建 5 张对象表 + 3 张系统表
   // 再次执行：复用，不建任何东西
   const again = await runCli(['init'], env, { run: base.run });
   assert.equal(again.out.data.action, 'reused');
-  assert.deepEqual(again.out.data.created, { tables: [], fields: [] });
+  assert.deepEqual(again.out.data.created, { tables: [], fields: [], options: [] });
 });
 
 test('provision：schema 新增属性和关系后只补建缺的', async () => {
@@ -73,7 +73,7 @@ test('provision：schema 新增属性和关系后只补建缺的', async () => {
 
   const { code, out } = await runCli(['provision'], env, { run: base.run });
   assert.equal(code, 0, JSON.stringify(out));
-  assert.deepEqual(out.data.created, { tables: [], fields: ['PSM.SLA 等级', '人员.值班PSM', 'PSM.值班人'] });
+  assert.deepEqual(out.data.created, { tables: [], fields: ['PSM.SLA 等级', '人员.值班PSM', 'PSM.值班人'], options: [] });
   const config = JSON.parse(readFileSync(env.ONTOLOGY_CONFIG, 'utf8'));
   assert.ok(config.types.PSM.fields['prop.sla']);
   assert.ok(config.types.PSM.fields['link.onCallBy']);
