@@ -1,0 +1,58 @@
+---
+name: ontology-extract
+description: 把对话里的事实沉淀进 ontology（飞书多维表格里的人员、PSM、部署流水线、依赖资源、待办及其关系）。对话里出现已定义类型的新对象、新关系或属性变化，而且是确定的事实而不是猜测时主动使用，例如"payment.core.api 下周由李雷接手""这个服务依赖 mysql 的 payment_db""risk.gateway 已经下线了"；用户说"记一下""把这些人和 PSM 存进 ontology"时也使用。闲聊、假设、还在讨论没定下来的说法不要提取。
+---
+
+# 提取到 ontology
+
+所有命令输出 JSON：成功 `{"ok": true, "data": ...}`，失败 `{"ok": false, "error": {"code", "message"}}`。命令报 `not_initialized` 或 `config_incomplete` 时转 `ontology-setup` 技能。
+
+只有 Claude 做判断，CLI 负责校验、查重和把关：拿不准的写进去也只会进「候选」表等人确认，不会覆盖已有数据。
+
+## 流程
+
+1. **读 schema**：`ontology schema`，确认有哪些类型、属性（单选的可选值）和关系。只提取 schema 里有的东西。
+2. **提取**：从对话里找出对象和关系。
+   - 资源名称写成 `类型:标识`，例如 `mysql:payment_db`、`redis:pay_session`、`tcc:payment.core.api`。
+   - PSM 用完整名称（`payment.core.api`），对话里的简写放进 `aliases`。
+   - 人员的飞书账号只有在对话里明确给出 open_id（`ou_` 开头）时才填。
+3. **查重**：`ontology resolve --json '[{"type":"PSM","name":"payment.core","aliases":[]}, ...]'`，每个实体返回同类型里最多 5 个相似对象（`score` 为 1 / `exact` 为 true 表示名称或别名完全相同）。逐个判断：
+   - 是已有对象 → `match` 填它的 oid。
+   - 确实是新对象 → `match` 填 `"new"`。
+   - 拿不准是不是同一个 → 仍填 `"new"`，并把置信度压到 0.8 以下，让它进候选给人看。
+4. **写入**：把结果写进临时文件，执行 `ontology ingest --file /tmp/ontology-extract.json`。格式：
+
+   ```json
+   {
+     "source": { "kind": "对话", "url": null },
+     "objects": [
+       { "ref": "o1", "type": "PSM", "name": "payment.core.api", "aliases": ["payment.core"], "match": "psm_k3m9x2a7",
+         "properties": { "status": "在线" }, "confidence": 0.9, "evidence": "payment.core 依赖 mysql 的 payment_db" },
+       { "ref": "o2", "type": "Person", "name": "李雷", "match": "new", "confidence": 0.9, "evidence": "李雷是负责人，以后对接找他" }
+     ],
+     "links": [
+       { "type": "owns", "from": "o2", "to": "o1", "confidence": 0.9, "evidence": "李雷是负责人" },
+       { "type": "dependsOn", "from": "o1", "to": "res_p8d2q1c4", "confidence": 0.9, "evidence": "payment.core 依赖 mysql 的 payment_db" }
+     ],
+     "schema_proposals": []
+   }
+   ```
+
+   - `ref` 是本次输入里的临时编号；关系的 `from` / `to` 写 ref 或已有对象的 oid。关系类型可以用正向名，也可以用反向名（`ownedBy` 等价于反过来的 `owns`）。
+   - `evidence` 必须是对话原文，不要改写。
+   - `confidence` 是 0～1：确定的事实 0.9 左右；有歧义、转述、"好像""可能"的压到 0.8 以下（默认阈值 0.8，低于它进候选）。不确定就压低，不要编。
+   - 只写对话里明确说了的属性；已有值和新值不同时 CLI 会把新值放进候选，不会覆盖。
+   - **超出 schema 的**（新类型、新属性、新关系、单选里没有的选项）不要硬塞，写进 `schema_proposals`：
+     `{ "kind": "新属性", "title": "PSM 新增属性 SLA 等级", "definition": {"type": "PSM", "properties": {"sla": {"name": "SLA 等级", "type": "text"}}}, "reason": "对话里多次提到", "example": "原文" }`，`kind` 是 新类型 / 新属性 / 新关系。`definition` 按种类写（采纳时按这个格式合进 schema）：
+     - 新类型：`{"Alert": {"name": "告警", "prefix": "alt", "properties": {...}}}`（prefix 2～8 个小写字母，不能和已有类型重复）
+     - 新属性：`{"type": "<类型key>", "properties": {"<属性key>": {"name": "列名", "type": "text"}}}`
+     - 新关系：`{"raises": {"from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM"}}`
+     - 属性 type 只能是 text / number / select（要带 options）/ datetime / user / checkbox。单选新增选项不支持一键采纳，`title` 里写清楚，由用户手动处理。
+   - 不确定格式时先加 `--dry-run` 看计划，不会写入。
+5. **处理结果**：
+   - `rejected` 里的 `schema_violation`：改写成 `schema_proposals` 再 ingest 一次；`invalid_args` / `invalid_value`：修正后重试。
+   - 命令失败时报错里会写明失败的步骤；重跑同一个文件是幂等的，不会重复新建。
+
+## 告诉用户
+
+写入后用一句话告诉用户记了什么、哪些进了候选，例如：「已记到 ontology：新建人员李雷，payment.core.api 依赖 mysql:payment_db；"李雷负责 payment.core.api" 置信度不够，进了候选，可以说"看看待确认的"处理。」没有可记的就不要调用，也不用提。
