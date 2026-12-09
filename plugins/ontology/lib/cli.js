@@ -38,6 +38,8 @@ const USAGE = `ontology <命令> [参数]   （飞书调用以用户身份执行
   check [--stale] [--type <类型>] [--link <关系>] [--limit 100]
                                               列出过期和未核实的对象与关系，以及重复的唯一标识
   check --rebuild-verified                      从溯源表重建每个对象的「关系核实」缓存
+  check --backfill-keys [--type <类型>] [--dry-run]
+                                              给「唯一标识」为空的有效对象按 key 规则补标识；标识重复的不写，记疑似重复候选
   confirm --json '[{"oid":...}, {"link":...,"from":...,"to":...}]'
                                               用户确认事实仍然成立：刷新核实时间，记「人工确认」溯源
   unlink --json '[{"link":...,"from":...,"to":...}]'
