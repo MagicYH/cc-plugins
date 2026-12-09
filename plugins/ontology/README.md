@@ -160,7 +160,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 | 类型 | 表名 | oid 前缀 | 属性 | 唯一标识 |
 | --- | --- | --- | --- | --- |
 | Person | 人员 | `per` | 飞书账号、职责 | 飞书 open_id |
-| PSM | PSM | `psm` | 描述、服务类型、状态、代码仓库 | PSM 串，小写 |
+| PSM | PSM | `psm` | 描述、服务类型、状态、代码仓库、`region`（多选：cn / i18n-bd）、`idc`（多选：lf / hl / mycisb / sgcisa，可通过「新选项」提案增加） | PSM 串，小写 |
 | Pipeline | 部署流水线 | `pipe` | 链接、环境、区域 | 链接（去掉 query、fragment、末尾 `/`），或 `id:<ID>` |
 | Resource | 依赖资源 | `res` | 资源类型、标识、环境；名称写成 `类型:标识`，如 `mysql:payment_db` | `资源类型:标识`，小写；环境不进标识 |
 | Todo | 待办 | `todo` | 状态、截止日期、优先级 | 无；标题相似且关联同一个 PSM 时进疑似重复 |
@@ -215,7 +215,8 @@ ontology schema reject <提案record_id>...            # 拒绝
 - **报登录失效或权限错误**：用户 token 约 2 小时过期、会自动刷新，刷新凭证约 7 天有效。过期后重新执行上面第 3 步的 `lark-cli auth login`。
 - **写入慢**：每次飞书调用约 1 秒，一次写 5 个对象 + 5 条关系约 30 秒。
 - **被限流**：遇到 99991400 或 HTTP 429 时自动退避重试 3 次，仍失败会报错，稍后重试即可。
-- **单选属性新增选项**：不支持一键采纳。手动在 `ontology.json` 里给该属性加选项，再执行 `ontology provision`，会给飞书里的单选列补上同名选项（只增不删）。
+- **单选 / 多选属性新增选项**（如新的 idc）：提取时写成「新选项」提案，`ontology schema adopt` 一键采纳，会给 `ontology.json` 和飞书里的列补上选项（只增不删）。也可以手动在 `ontology.json` 里加选项后执行 `ontology provision`。
+- **region / idc 的推测**：只按 PSM 名后缀（`_sg`、`_my` 等）推出来的 region / idc 置信度低于阈值，只进候选，不自动写入；idc 和 region 固定对应：lf、hl → cn，mycisb、sgcisa → i18n-bd。
 - **写入中途中断**：重跑同一输入会补齐数据，但已写入的属性和关系不会补记溯源。
 - **在飞书里手改关系**：不会更新「关系核实」缓存，手加的关系按「未核实」处理；执行 `ontology check --rebuild-verified` 可按溯源重建（重建出的时间是溯源的写入时间，精确到秒）。
 - **只用用户身份**：数据归你个人，不支持机器人身份。

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coerceProperty, isEmptyValue, sameValue, displayOf } from '../lib/values.js';
+import { coerceProperty, isEmptyValue, sameValue, displayOf, coveredBy, unionValue } from '../lib/values.js';
 
 const select = { type: 'select', options: ['在线', '下线中'] };
 
@@ -29,4 +29,14 @@ test('isEmptyValue / sameValue：按读回格式比较', () => {
   assert.ok(sameValue({ type: 'datetime' }, '2026-12-19T16:00:00.000Z', coerceProperty({ type: 'datetime' }, '2026-12-20').display));
   assert.ok(sameValue({ type: 'select', multiple: true }, ['b', 'a'], ['a', 'b']));
   assert.equal(displayOf({ type: 'user' }, { id: 'ou_1', name: '李雷' }), 'ou_1');
+});
+
+test('coveredBy / unionValue：多选按子集判断和并集，其余类型同 sameValue', () => {
+  const multi = { type: 'select', multiple: true, options: ['lf', 'hl', 'mycisb'] };
+  assert.ok(coveredBy(multi, ['lf', 'hl'], ['hl']));
+  assert.ok(coveredBy(multi, ['lf', 'hl'], 'lf'));
+  assert.ok(!coveredBy(multi, ['lf'], ['lf', 'mycisb']));
+  assert.ok(coveredBy(select, '在线', '在线') && !coveredBy(select, '在线', '下线中'));
+  assert.deepEqual(unionValue(multi, ['lf', 'hl'], ['mycisb', 'lf']), ['lf', 'hl', 'mycisb']);
+  assert.equal(unionValue(select, '在线', '下线中'), '下线中');
 });

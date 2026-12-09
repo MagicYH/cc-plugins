@@ -127,6 +127,47 @@ test('属性冲突：不覆盖已有值，进候选并附旧值和新值', async
   assert.deepEqual(JSON.parse(cand.content), { kind: 'property', oid: 'psm_00000001', type: 'PSM', property: 'status', old: '在线', value: '已下线', source: { kind: '对话', url: null } });
 });
 
+test('多选属性（idc / region）：空值直接写；新值是已有值的子集算再确认；有新选项时进候选，候选值是并集', async () => {
+  const c = await setup();
+  const first = await c.ingest({
+    objects: [{ ref: 'p', type: 'PSM', name: 'payment.core.api', match: 'psm_00000001', properties: { idc: ['lf', 'hl'], region: 'cn' }, confidence: 0.9 }],
+  });
+  assert.deepEqual(first.out.data.written.objects.map((o) => o.changes), [['idc', 'region']]);
+  let pay = await c.objectRow('PSM', 'psm_00000001');
+  assert.deepEqual(pay.cells['prop.idc'], ['lf', 'hl']);
+  assert.deepEqual(pay.cells['prop.region'], ['cn']);
+
+  const sub = await c.ingest({
+    source: { kind: '对话', excerpt_default: '再次提到' },
+    objects: [{ ref: 'p', type: 'PSM', name: 'payment.core.api', match: 'psm_00000001', properties: { idc: 'lf' }, confidence: 0.9 }],
+  });
+  assert.deepEqual(sub.out.data.candidates, []);
+  assert.deepEqual(sub.out.data.unchanged.map((o) => o.oid), ['psm_00000001'], '子集算已有');
+
+  const more = await c.ingest({
+    objects: [{ ref: 'p', type: 'PSM', name: 'payment.core.api', match: 'psm_00000001', properties: { idc: ['mycisb'] }, confidence: 0.9 }],
+  });
+  assert.deepEqual(more.out.data.candidates.map((x) => [x.item, x.reason]), [['p.idc', '属性冲突']]);
+  pay = await c.objectRow('PSM', 'psm_00000001');
+  assert.deepEqual(pay.cells['prop.idc'], ['lf', 'hl'], '不覆盖');
+  const cand = (await c.rows('candidates')).find((r) => r.kind === '属性');
+  const content = JSON.parse(cand.content);
+  assert.deepEqual([content.old, content.value], [['lf', 'hl'], ['lf', 'hl', 'mycisb']]);
+
+  // 采纳候选按并集写入
+  const acc = await c.cli('accept', cand.record_id);
+  assert.equal(acc.out.ok, true, JSON.stringify(acc.out));
+  pay = await c.objectRow('PSM', 'psm_00000001');
+  assert.deepEqual(pay.cells['prop.idc'], ['lf', 'hl', 'mycisb']);
+
+  // 不在选项里的 idc：拒绝并提示走「新选项」提案
+  const bad = await c.ingest({
+    objects: [{ ref: 'p', type: 'PSM', name: 'payment.core.api', match: 'psm_00000001', properties: { idc: ['xyz1'] }, confidence: 0.9 }],
+  });
+  assert.equal(bad.out.data.rejected[0].code, 'schema_violation');
+  assert.match(bad.out.data.rejected[0].message, /新选项/);
+});
+
 test('关系端点未落地：一端进了候选，或者引用的 oid 不存在', async () => {
   const c = await setup();
   const { out } = await c.ingest({

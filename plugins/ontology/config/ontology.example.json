@@ -9,7 +9,9 @@
       "description": { "name": "描述", "type": "text" },
       "kind": { "name": "服务类型", "type": "select", "options": ["RPC", "HTTP", "Job", "Consumer"] },
       "status": { "name": "状态", "type": "select", "options": ["在线", "下线中", "已下线"] },
-      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } } },
+      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } },
+      "region": { "name": "region", "type": "select", "multiple": true, "options": ["cn", "i18n-bd"] },
+      "idc": { "name": "idc", "type": "select", "multiple": true, "options": ["lf", "hl", "mycisb", "sgcisa"] } },
       "key": { "from": "name", "normalize": "lower" } },
     "Pipeline": { "name": "部署流水线", "prefix": "pipe", "properties": {
       "url": { "name": "链接", "type": "text", "style": { "type": "url" } },

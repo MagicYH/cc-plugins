@@ -45,12 +45,18 @@ description: 把对话里的事实沉淀进 ontology（飞书多维表格里的�
    - `evidence` 必须是对话原文，不要改写。
    - `confidence` 是 0～1：确定的事实 0.9 左右；有歧义、转述、"好像""可能"的压到 0.8 以下（默认阈值 0.8，低于它进候选）。不确定就压低，不要编。
    - 只写对话里明确说了的属性；已有值和新值不同时 CLI 会把新值放进候选，不会覆盖。
+   - **PSM 的 region / idc**（多选，一个 PSM 可以有多个）：写成数组，例如 `"properties": {"idc": ["lf", "hl"], "region": ["cn"]}`。
+     - idc 和 region 固定对应：`lf`、`hl` → `cn`；`mycisb`、`sgcisa` → `i18n-bd`。对话里明确说了 idc 时，可以顺带写上对应的 region，置信度同 idc。
+     - 只从 PSM 名后缀（`_sg`、`_my`、`_prd_sg` 等）或命名习惯**推测**的 region / idc 不是事实：要写就把置信度压到 0.8 以下（进候选），`evidence` 写清楚是按名称推测的，不能自动写入。
+     - 新提到的 idc 已经在现有值里时算再确认；有现有值里没有的 idc 时进候选，候选值是现有值和新值的并集，采纳后按并集写入。
+     - 不在选项里的 idc（idc 会陆续增加）：按下面「新选项」写提案，不要换成近似的已有值。
    - **超出 schema 的**（新类型、新属性、新关系、单选里没有的选项）不要硬塞，写进 `schema_proposals`：
-     `{ "kind": "新属性", "title": "PSM 新增属性 SLA 等级", "definition": {"type": "PSM", "properties": {"sla": {"name": "SLA 等级", "type": "text"}}}, "reason": "对话里多次提到", "example": "原文" }`，`kind` 是 新类型 / 新属性 / 新关系。`definition` 按种类写（采纳时按这个格式合进 schema）：
+     `{ "kind": "新属性", "title": "PSM 新增属性 SLA 等级", "definition": {"type": "PSM", "properties": {"sla": {"name": "SLA 等级", "type": "text"}}}, "reason": "对话里多次提到", "example": "原文" }`，`kind` 是 新类型 / 新属性 / 新关系 / 新选项。`definition` 按种类写（采纳时按这个格式合进 schema）：
      - 新类型：`{"Alert": {"name": "告警", "prefix": "alt", "properties": {...}}}`（prefix 2～8 个小写字母，不能和已有类型重复）
      - 新属性：`{"type": "<类型key>", "properties": {"<属性key>": {"name": "列名", "type": "text"}}}`
      - 新关系：`{"raises": {"from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM"}}`
-     - 属性 type 只能是 text / number / select（要带 options）/ datetime / user / checkbox。单选新增选项不支持一键采纳，`title` 里写清楚，由用户在 `ontology.json` 里加选项后执行 `ontology provision`。
+     - 新选项：`{"type": "PSM", "property": "idc", "options": ["sgcisb"]}`，给已有单选 / 多选属性加选项，例如 `{ "kind": "新选项", "title": "PSM idc 新增 sgcisb", "definition": {...}, "example": "原文" }`。同一个值采纳前再出现时照样写提案（同标题会累加出现次数），对象本身照常写，只是这个属性先不写。
+     - 属性 type 只能是 text / number / select（要带 options，多选加 `"multiple": true`）/ datetime / user / checkbox。
    - **已有事实不再成立时**写进 `ops`（变更操作），不要靠新建对象或关系来覆盖：
      ```json
      "ops": [

@@ -125,6 +125,36 @@ test('schema reject：只改状态，不动 schema；未知子命令和找不到
   assert.equal((await c.cli('schema', 'adopt')).out.error.code, 'invalid_args');
 });
 
+test('schema adopt 新选项：追加到已有多选属性，provision 给列补选项；之后同一个值能写入', async () => {
+  const c = await setup([
+    { kind: '新选项', title: 'PSM idc 新增 sgcisb', definition: { type: 'PSM', property: 'idc', options: ['sgcisb'] }, example: '部署在 sgcisb' },
+  ]);
+  const id = c.ids['PSM idc 新增 sgcisb'];
+  const dry = await c.cli('schema', 'adopt', id, '--dry-run');
+  assert.deepEqual(dry.out.data.provision_plan, { tables: [], fields: [], options: ['types.PSM.properties.idc.options: sgcisb'] });
+
+  const { out } = await c.cli('schema', 'adopt', id);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.deepEqual(c.schemaFile().types.PSM.properties.idc.options, ['lf', 'hl', 'mycisb', 'sgcisa', 'sgcisb']);
+  assert.deepEqual(out.data.created.options, ['PSM.idc: sgcisb']);
+  assert.deepEqual(await c.status(), { 'PSM idc 新增 sgcisb': '已采纳' });
+
+  const ing = await c.cli('ingest', '--file', writeTemp(c.env, 'x.json', {
+    objects: [{ ref: 'p', type: 'PSM', name: 'pay.sg.api', match: 'new', properties: { idc: ['sgcisb'] }, confidence: 0.9 }],
+  }));
+  assert.deepEqual(ing.out.data.rejected, []);
+  assert.equal(ing.out.data.written.objects[0].created, true);
+});
+
+test('mergeProposals 新选项：已有选项算已存在；属性不是单选/多选时报错；定义格式不对报错', () => {
+  const schema = loadExampleSchema();
+  const ok = mergeProposals(schema, [{ record_id: 'r1', kind: '新选项', definition: { type: 'PSM', property: 'idc', options: ['lf'] } }]);
+  assert.deepEqual(ok.added, []);
+  assert.deepEqual(ok.present, [{ proposal: 'r1', path: 'types.PSM.properties.idc.options' }]);
+  assert.throws(() => mergeProposals(schema, [{ record_id: 'r2', kind: '新选项', definition: { type: 'PSM', property: 'description', options: ['x'] } }]), /不是已定义的单选\/多选属性/);
+  assert.throws(() => normalizeDefinition('新选项', { type: 'PSM', options: ['x'] }), /新选项的「定义」/);
+});
+
 test('mergeProposals：定义相同的算已存在；定义可以是 JSON 字符串；三种写法都能解析', () => {
   const schema = loadExampleSchema();
   const existing = { type: 'PSM', properties: { description: schema.types.PSM.properties.description } };
