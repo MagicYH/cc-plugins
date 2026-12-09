@@ -34,7 +34,7 @@
       "name": "schema 提案",
       "fields": {
         "title": { "name": "提案", "type": "text" },
-        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "新类型", "hue": "Blue" }, { "name": "新属性", "hue": "Purple" }, { "name": "新关系", "hue": "Turquoise" }] },
+        "kind": { "name": "种类", "type": "select", "multiple": false, "options": [{ "name": "新类型", "hue": "Blue" }, { "name": "新属性", "hue": "Purple" }, { "name": "新关系", "hue": "Turquoise" }, { "name": "新选项", "hue": "Orange" }] },
         "definition": { "name": "定义", "type": "text" },
         "reason": { "name": "理由", "type": "text" },
         "examples": { "name": "例子", "type": "text" },

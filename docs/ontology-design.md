@@ -188,7 +188,9 @@ stateDiagram-v2
       "description": { "name": "描述", "type": "text" },
       "kind": { "name": "服务类型", "type": "select", "options": ["RPC", "HTTP", "Job", "Consumer"] },
       "status": { "name": "状态", "type": "select", "options": ["在线", "下线中", "已下线"] },
-      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } } } },
+      "repo": { "name": "代码仓库", "type": "text", "style": { "type": "url" } },
+      "region": { "name": "region", "type": "select", "multiple": true, "options": ["cn", "i18n-bd"] },
+      "idc": { "name": "idc", "type": "select", "multiple": true, "options": ["lf", "hl", "mycisb", "sgcisa"] } } },
     "Pipeline": { "name": "部署流水线", "prefix": "pipe", "properties": {
       "url": { "name": "链接", "type": "text", "style": { "type": "url" } },
       "env": { "name": "环境", "type": "select", "options": ["BOE", "PPE", "线上"] },
@@ -224,6 +226,7 @@ stateDiagram-v2
 - **增加 PSM 之间的调用关系 `calls`**：这是做影响面分析的核心。例如 `traverse res_p8d2q1c4 --path usedBy.calledBy` 先找到依赖 `mysql:payment_db` 的 PSM，再找调用这些 PSM 的上游，回答「这个库出问题会影响哪些服务」。
 - **关联字段不能挂属性**：飞书的关联字段上记不了「角色」这类附加信息。需要区分时拆成多个关系，例如以后要区分「负责人」和「值班人」，就再加一个 `onCall` 关系，而不是给 `owns` 加角色列。
 - **待办关联多类对象时拆成多个关系**：关联字段只能指向一张表，不支持多态，所以待办对 PSM、资源、人员分别用 `concerns`、`concernsResource`、`assignedTo`。
+- **PSM 的 region / idc 用多选**：一个 PSM 常部署在多个机房。idc 和 region 固定对应（lf、hl → cn；mycisb、sgcisa → i18n-bd），提到 idc 时可推出 region；只按名称后缀推测的值置信度压到阈值以下、只进候选。写入时新值是已有值的子集算再确认，有新 idc 时进候选（候选值为并集）。idc 会增加，新机房走「新选项」提案一键采纳。
 - **PSM 名称天然唯一**：主字段直接存 PSM 串（如 `payment.core.api`），查重以完全匹配为主；相似匹配只用来纠正对话里的简写，例如把「payment.core」对上「payment.core.api」。
 
 ### 6.2 对象表
@@ -269,19 +272,20 @@ P4 再加 3 个系统字段：唯一标识、最后核实时间、关系核实�
 | 列名 | 类型 | 说明 |
 |---|---|---|
 | 提案 | 文本（主字段） | 例如「新增类型 告警规则」「PSM 新增属性 SLA 等级」 |
-| 种类 | 单选 | 新类型 / 新属性 / 新关系 |
+| 种类 | 单选 | 新类型 / 新属性 / 新关系 / 新选项 |
 | 定义 | 文本 | 可以直接合进 `ontology.json` 的 JSON 片段，写法见下 |
 | 理由 | 文本 | |
 | 例子 | 文本 | 触发这条提案的原文，至少一条 |
 | 出现次数 | 数字 | 同一提案再出现时加 1，不重复建行 |
 | 状态 | 单选 | 待处理 / 已采纳 / 已拒绝 |
 
-「定义」按种类有三种写法（`schema adopt` 按这个解析；新类型和新关系外面也可以包一层 `{"types": ...}` / `{"links": ...}`）：
+「定义」按种类有四种写法（`schema adopt` 按这个解析；新类型和新关系外面也可以包一层 `{"types": ...}` / `{"links": ...}`）：
 
 ```json
 { "新类型": { "Alert": { "name": "告警", "prefix": "alt", "properties": { "level": { "name": "级别", "type": "select", "options": ["P0", "P1"] } } } },
   "新属性": { "type": "PSM", "properties": { "team": { "name": "负责团队", "type": "text" } } },
-  "新关系": { "raises": { "from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM" } } }
+  "新关系": { "raises": { "from": "PSM", "to": "Alert", "name": "触发告警", "inverse": "raisedBy", "inverse_name": "来源PSM" } },
+  "新选项": { "type": "PSM", "property": "idc", "options": ["sgcisb"] } }
 ```
 
 **溯源**：
@@ -325,7 +329,7 @@ P4 给候选和溯源的单选列增加选项，并新增第四张系统表「�
 | `ontology accept <候选record_id>... [--as <oid>]` / `reject ...` | 采纳（按「内容」写入，置信度记 1；`--as` 把疑似重复的对象候选并入已有对象）或拒绝。采纳复用 ingest 的计划和写入，属性候选覆盖旧值，关系候选要求两端已落地 | 是 |
 | `ontology merge <oid> --into <oid>` | 软合并 | 是 |
 | `ontology proposals` | 列出待处理的 schema 提案 | 是 |
-| `ontology schema adopt <提案record_id>... [--dry-run]` | 把提案合进 `ontology.json` 并执行 provision，提案改为「已采纳」；只在用户明确要求时调用。只加不改：key 已存在且定义相同算已存在，不同报冲突；合并后整体校验（prefix 唯一、引用的类型存在、字段类型合法、列名不重复）。写入前备份为 `ontology.json.bak.<时间戳>` 并原子写入；provision 失败时回滚 `ontology.json`、提案状态不变（飞书里已建的表或列保留，重跑会复用）。一次多条时全部成功或全部不改。`--dry-run` 只返回新增项和建表计划 | 是 |
+| `ontology schema adopt <提案record_id>... [--dry-run]` | 把提案合进 `ontology.json` 并执行 provision，提案改为「已采纳」；只在用户明确要求时调用。只加不改：key 已存在且定义相同算已存在，不同报冲突；合并后整体校验（prefix 唯一、引用的类型存在、字段类型合法、列名不重复）。写入前备份为 `ontology.json.bak.<时间戳>` 并原子写入；provision 失败时回滚 `ontology.json`、提案状态不变（飞书里已建的表或列保留，重跑会复用）。一次多条时全部成功或全部不改。`--dry-run` 只返回新增项和建表计划。「新选项」追加到已有单选 / 多选属性的 options 末尾（都已存在算已存在），provision 给飞书里的列补选项 | 是 |
 | `ontology schema reject <提案record_id>...` | 拒绝提案，只改状态 | 是 |
 
 P4 新增 `check`、`confirm`、`unlink`、`log-question`、`gaps`，并改动 `resolve`、`ingest`、`accept`、`get`、`search`、`traverse`，见 12.6。

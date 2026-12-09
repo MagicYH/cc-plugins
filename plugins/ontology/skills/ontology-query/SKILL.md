@@ -17,7 +17,7 @@ description: 查询 ontology（飞书多维表格里的人员、PSM、部署流�
    - 待办：`assignedTo`（处理人）、`concerns`（关联 PSM）、`concernsResource`（关联资源）
 2. **先找到对象的 oid**：知道完整标识时直接 `ontology get --key <类型>:<标识>`（如 `get --key PSM:payment.core.api`、`get --key Resource:mysql:payment_db`，大小写不敏感）；否则 `ontology search --type <类型> --q <名称或别名片段>`。
    - 结果按 `score` 降序，1 表示名称或别名完全相同。多个结果都像时，把候选列给用户确认，不要自己挑。
-   - 按属性筛：`--where status=在线` 或 `--where kind=RPC,status=在线`（只支持文本、数字、单选属性）。
+   - 按属性筛：`--where status=在线` 或 `--where kind=RPC,status=在线`（只支持文本、数字、单选 / 多选属性）。多选属性（PSM 的 `idc`、`region`）按「包含」筛：`--where idc=lf` 找部署在 lf 的 PSM，`--where region=i18n-bd` 找 i18n-bd 的。
    - 资源名称约定为 `类型:标识`，例如 `mysql:payment_db`，搜 `payment_db` 即可。
 3. **看一个对象**：`ontology get <oid>`，返回属性和每个关系两端的 `{oid, name, verified_at, stale?}`。已合并的对象会跟随到保留对象，`merged_from` 列出原 oid。用户问"这条是哪来的"时加 `--provenance`，列出溯源原文。
 4. **多跳查询**：`ontology traverse <oid> --path <步.步...> [--limit 50]`。每一跳返回 `objects`，每个对象的 `from` 是上一跳里指向它的对象，`edges` 是到达它的每条关系的核实时间；`truncated` 为 true 时说明被 `--limit` 截断。常用路径：

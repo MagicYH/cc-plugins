@@ -18,8 +18,8 @@ async function setup() {
     { 'sys.name': 'redis:risk_cache', 'sys.oid': 'res_00000002', 'sys.state': ok, 'prop.kind': ['Redis'] },
   ]);
   const [pay, risk, checkout, old, web] = await T.PSM.batchCreate([
-    { 'sys.name': 'payment.core.api', 'sys.oid': 'psm_00000001', 'sys.state': ok, 'sys.aliases': '支付核心\npayment.core', 'prop.status': ['在线'], 'prop.kind': ['RPC'] },
-    { 'sys.name': 'risk.gateway.api', 'sys.oid': 'psm_00000002', 'sys.state': ok, 'prop.status': ['在线'], 'prop.kind': ['RPC'] },
+    { 'sys.name': 'payment.core.api', 'sys.oid': 'psm_00000001', 'sys.state': ok, 'sys.aliases': '支付核心\npayment.core', 'prop.status': ['在线'], 'prop.kind': ['RPC'], 'prop.idc': ['lf', 'hl'], 'prop.region': ['cn'] },
+    { 'sys.name': 'risk.gateway.api', 'sys.oid': 'psm_00000002', 'sys.state': ok, 'prop.status': ['在线'], 'prop.kind': ['RPC'], 'prop.idc': ['sgcisa'], 'prop.region': ['i18n-bd'] },
     { 'sys.name': 'checkout.web.api', 'sys.oid': 'psm_00000003', 'sys.state': ok, 'prop.status': ['下线中'], 'prop.kind': ['HTTP'] },
     { 'sys.name': 'payment.core.old', 'sys.oid': 'psm_00000004', 'sys.state': ['已合并'], 'sys.merged_into': 'psm_00000001' },
     { 'sys.name': 'mobile.web.bff', 'sys.oid': 'psm_00000005', 'sys.state': ok, 'prop.status': ['在线'], 'prop.kind': ['HTTP'] },
@@ -113,6 +113,12 @@ test('search --where：没有 --q 时下推服务端；有 --q 时本地筛；�
   const short = await cli('search', '--type', 'Person', '--q', '李');
   assert.equal(flag(base.calls[0], '--filter-json'), undefined);
   assert.deepEqual(short.out.data.objects.map((o) => o.oid), ['per_00000001']);
+
+  // 多选属性（idc）：服务端 intersects，本地按包含判断
+  const hl = await cli('search', '--type', 'PSM', '--where', 'idc=hl');
+  assert.deepEqual(hl.out.data.objects.map((o) => o.oid), ['psm_00000001']);
+  const sg = await cli('search', '--type', 'PSM', '--q', 'api', '--where', 'region=i18n-bd');
+  assert.deepEqual(sg.out.data.objects.map((o) => o.oid), ['psm_00000002']);
 
   const bad = await cli('search', '--type', 'PSM', '--where', 'nope=1');
   assert.equal(bad.out.error.code, 'invalid_args');

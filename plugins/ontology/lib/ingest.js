@@ -27,7 +27,7 @@ import { OntologyError, ErrorCode } from './errors.js';
 import { CELL } from './table.js';
 import { newOid, typeOfOid } from './oid.js';
 import { ACTIVE } from './objects.js';
-import { coerceProperty, isEmptyValue, displayOf, sameValue } from './values.js';
+import { coerceProperty, isEmptyValue, displayOf, sameValue, coveredBy, unionValue } from './values.js';
 import { normalize, rankCandidates } from './resolve.js';
 import { keySpecOf, dedupeSpecOf, needsUserSearch, computeKey } from './key.js';
 import { searchPeople } from './people.js';
@@ -40,7 +40,7 @@ export const REASON = Object.freeze({
 const AUTO = '自动';
 export const MANUAL = '人工采纳';
 const SOURCE_KINDS = ['对话', '手工'];
-const PROPOSAL_KINDS = ['新类型', '新属性', '新关系'];
+const PROPOSAL_KINDS = ['新类型', '新属性', '新关系', '新选项'];
 const OP_KINDS = ['unlink', 'replace', 'set_status'];
 
 const sha = (s) => createHash('sha256').update(s).digest();
@@ -262,7 +262,7 @@ export async function planIngest(ctx, input, opts) {
       }
       const c = coerceProperty(def, v);
       if (!c.ok) {
-        reject({ item: at, ref: o.ref, field: k, code: def.type === 'select' ? 'schema_violation' : 'invalid_value', message: `${o.type}.${k}：${c.message}` });
+        reject({ item: at, ref: o.ref, field: k, code: def.type === 'select' ? 'schema_violation' : 'invalid_value', message: `${o.type}.${k}：${c.message}${def.type === 'select' ? '；确实是新选项时写进 schema_proposals（kind 新选项）' : ''}` });
         continue;
       }
       props[k] = { def, raw: v, ...c };
@@ -409,13 +409,14 @@ export async function planIngest(ctx, input, opts) {
       changes.push('aliases');
       if (!created) addProv(target, '设属性', 'aliases', added, `${oid}.aliases += ${added.join('、')}`, o.confidence, evidence);
     }
-    // 属性：只填空；已有不同值时进候选（采纳属性候选时覆盖）
+    // 属性：只填空；已有不同值时进候选（采纳属性候选时覆盖）。多选：新值是已有值的子集算已有，否则候选里给并集
     for (const [k, p] of Object.entries(props)) {
       const cur = target.obj.properties[k];
-      if (!isEmptyValue(cur) && sameValue(p.def, cur, p.display)) continue;
+      if (!isEmptyValue(cur) && coveredBy(p.def, cur, p.display)) continue;
       if (!isEmptyValue(cur) && !opts.overwrite) {
         const old = displayOf(p.def, cur);
-        addCandidate({ ref: `${o.ref}.${k}`, row: candidateRow({ summary: `属性 ${oid}.${k}：${fmt(old)} → ${fmt(p.display)}`, kind: '属性', reason: REASON.CONFLICT, suspect: oid, content: { kind: 'property', oid, type: o.type, property: k, old, value: p.raw }, confidence: o.confidence, evidence }) });
+        const value = unionValue(p.def, cur, p.display);
+        addCandidate({ ref: `${o.ref}.${k}`, row: candidateRow({ summary: `属性 ${oid}.${k}：${fmt(old)} → ${fmt(value)}`, kind: '属性', reason: REASON.CONFLICT, suspect: oid, content: { kind: 'property', oid, type: o.type, property: k, old, value: p.def.type === 'select' && p.def.multiple ? value : p.raw }, confidence: o.confidence, evidence }) });
         continue;
       }
       target.obj.properties[k] = p.display;

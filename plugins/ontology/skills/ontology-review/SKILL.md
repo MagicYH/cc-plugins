@@ -61,7 +61,7 @@ description: 审核 ontology 的待确认候选（含变更）、核实过期事
 
 `ontology proposals` 列出待处理的提案（出现次数多的在前）。告诉用户有哪些、各出现几次、例子是什么。
 
-1. **用户想采纳时先预演**：`ontology schema adopt <record_id>... --dry-run`，把 `added`（要加的类型、属性、关系）和 `provision_plan`（要建的表和列）给用户看，用户确认后再去掉 `--dry-run` 执行。
+1. **用户想采纳时先预演**：`ontology schema adopt <record_id>... --dry-run`，把 `added`（要加的类型、属性、关系、选项）和 `provision_plan`（要建的表和列；新选项在 `options` 里）给用户看，用户确认后再去掉 `--dry-run` 执行。「新选项」提案（如 PSM 的 idc 新增机房）采纳后会给飞书里的列补上选项，之后同一个值就能写入；之前因为选项不存在没写进去的值，采纳后可以让 `ontology-extract` 再写一次。
 2. **采纳**：`ontology schema adopt <record_id>...`。会备份并改写 `~/.config/ontology/ontology.json`、在飞书里补建表和列，提案改为「已采纳」；结果里 `backup` 是备份路径，`created` 是新建的表和列。
    - 新类型和引用它的新关系放在同一条命令里一起采纳。
    - 报 `invalid_schema`：把 message 里的问题告诉用户（定义格式不对、key 已存在且定义不同、prefix 重复等），不要自己改提案凑过去。

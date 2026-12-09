@@ -4,6 +4,7 @@
 // - 新类型：{"<类型key>": {name, prefix, properties}}，也可以外面包一层 {"types": {...}}
 // - 新属性：{"type": "<已有或同批新增的类型key>", "properties": {"<属性key>": {name, type, ...}}}
 // - 新关系：{"<关系key>": {from, to, name, inverse, inverse_name}}，也可以外面包一层 {"links": {...}}
+// - 新选项：{"type": "<类型key>", "property": "<单选/多选属性key>", "options": ["新选项", ...]}，给已有选项列追加选项
 //
 // adopt 的步骤：读提案 → 解析定义 → 合并进 schema（只加不改：key 已存在且定义相同算已存在，不同报冲突）→
 // 整体 validateSchema → 备份并原子写入 ontology.json → provision 补建表、字段、关联 → 提案状态改为「已采纳」。
@@ -40,7 +41,7 @@ export function normalizeDefinition(kind, definition) {
   };
   switch (kind) {
     case '新类型':
-      return { types: entries(def.types ?? def, '类型'), properties: [], links: {} };
+      return { types: entries(def.types ?? def, '类型'), properties: [], links: {}, options: [] };
     case '新属性':
       if (typeof def.type !== 'string' || !isObj(def.properties)) {
         throw new OntologyError(ErrorCode.INVALID_ARGS, '新属性的「定义」需要写成 {"type": "<类型key>", "properties": {"<属性key>": {...}}}');
@@ -49,11 +50,19 @@ export function normalizeDefinition(kind, definition) {
         types: {},
         properties: Object.entries(entries(def.properties, '属性')).map(([key, d]) => ({ type: def.type, key, def: d })),
         links: {},
+        options: [],
       };
     case '新关系':
-      return { types: {}, properties: [], links: entries(def.links ?? def, '关系') };
+      return { types: {}, properties: [], links: entries(def.links ?? def, '关系'), options: [] };
+    case '新选项': {
+      const opts = Array.isArray(def.options) ? def.options.map((o) => (typeof o === 'string' ? o.trim() : '')) : [];
+      if (typeof def.type !== 'string' || typeof def.property !== 'string' || !opts.length || opts.some((o) => !o)) {
+        throw new OntologyError(ErrorCode.INVALID_ARGS, '新选项的「定义」需要写成 {"type": "<类型key>", "property": "<属性key>", "options": ["选项", ...]}');
+      }
+      return { types: {}, properties: [], links: {}, options: [{ type: def.type, property: def.property, names: opts }] };
+    }
     default:
-      throw new OntologyError(ErrorCode.INVALID_ARGS, `种类「${kind}」无法采纳，只能是 新类型 / 新属性 / 新关系`);
+      throw new OntologyError(ErrorCode.INVALID_ARGS, `种类「${kind}」无法采纳，只能是 新类型 / 新属性 / 新关系 / 新选项`);
   }
 }
 
@@ -100,6 +109,25 @@ export function mergeProposals(schema, proposals) {
     }
   }
   for (const { p, n } of parsed) for (const [k, d] of Object.entries(n.links)) put(p, `links.${k}`, merged.links, k, d);
+  // 新选项：追加到已有单选/多选属性的 options 末尾；都已存在算已存在
+  for (const { p, n } of parsed) {
+    for (const { type, property, names } of n.options) {
+      const def = merged.types[type]?.properties?.[property];
+      if (def?.type !== 'select') {
+        problems.push(`提案 ${p.record_id}：${type}.${property} 不是已定义的单选/多选属性`);
+        continue;
+      }
+      const path = `types.${type}.properties.${property}.options`;
+      const have = new Set(def.options.map((o) => (typeof o === 'string' ? o : o.name)));
+      const fresh = [...new Set(names)].filter((o) => !have.has(o));
+      if (!fresh.length) {
+        present.push({ proposal: p.record_id, path });
+        continue;
+      }
+      def.options.push(...fresh);
+      added.push({ proposal: p.record_id, path, definition: fresh });
+    }
+  }
   if (problems.length) throw new OntologyError(ErrorCode.INVALID_SCHEMA, problems.join('；'));
   return { schema: merged, added, present };
 }
@@ -159,6 +187,8 @@ export async function adopt(ctx, ids, { dryRun = false } = {}) {
   validateSchema(schema, ctx.system);
   const templates = buildTemplates(schema, ctx.system);
   const plan = provisionPlan(templates, ctx.config);
+  const options = added.filter((a) => a.path.endsWith('.options')).map((a) => `${a.path}: ${a.definition.join('、')}`);
+  if (options.length) plan.options = options;
   const summary = { added, already_present: present, provision_plan: plan, skipped };
   if (dryRun) return { dry_run: true, ...summary };
 

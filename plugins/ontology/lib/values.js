@@ -77,3 +77,20 @@ export function sameValue(def, existing, display) {
   if (Array.isArray(a) && Array.isArray(display)) return a.length === display.length && [...a].sort().join('\n') === [...display].sort().join('\n');
   return a === display;
 }
+
+/**
+ * 新值是否已被已有值覆盖：多选是子集即可（新提到的选项都已在里面，视为再确认），其余同 sameValue。
+ */
+export function coveredBy(def, existing, display) {
+  if (def.type === 'select' && def.multiple) {
+    const have = new Set(displayOf(def, existing) ?? []);
+    return (Array.isArray(display) ? display : [display]).every((v) => have.has(v));
+  }
+  return sameValue(def, existing, display);
+}
+
+/** 多选的并集（已有值在前、去重）；其余类型原样返回新值。 */
+export function unionValue(def, existing, display) {
+  if (!(def.type === 'select' && def.multiple)) return display;
+  return [...new Set([...(displayOf(def, existing) ?? []), ...(Array.isArray(display) ? display : [display])])];
+}
