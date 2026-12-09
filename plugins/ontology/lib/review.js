@@ -89,6 +89,10 @@ async function toIngest(ctx, c, content, { as, openId }) {
       const link = { type: content.link, from: content.from.oid, to: content.to.oid, confidence: 1, evidence: c.excerpt ?? undefined };
       return { input: { source, links: [link] }, opts };
     }
+    case 'duplicate_key': {
+      const oids = [...(content.holders ?? []), ...(content.oids ?? [])];
+      throw new OntologyError(ErrorCode.INVALID_ARGS, `候选 ${c.record_id} 是回填时发现的唯一标识重复（${content.key}：${oids.join('、')}），不能直接采纳：确认是同一对象后用 merge <oid> --into <oid> 合并，再 reject 这条候选并重跑 check --backfill-keys`);
+    }
     default:
       throw new OntologyError(ErrorCode.INVALID_ARGS, `候选 ${c.record_id} 的内容无法识别`);
   }

@@ -112,6 +112,7 @@ ontology check --stale [--type <类型>] [--link <关系>] [--limit 100]   # 过
 ontology confirm --json '[{"oid":"psm_..."}, {"link":"owns","from":"per_...","to":"psm_..."}]'   # 你确认仍然成立
 ontology unlink --json '[{"link":"dependsOn","from":"psm_...","to":"res_..."}]'               # 你明确要求解除
 ontology check --rebuild-verified                                     # 在飞书里手改过关系后，从溯源表重建关系核实缓存
+ontology check --backfill-keys [--type <类型>] [--dry-run]            # 给旧数据补唯一标识；标识重复的进疑似重复候选，merge 后再跑
 ```
 
 ### 审核候选与合并（`ontology-review` 技能）
@@ -203,6 +204,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 | `proposals` | 列出待处理的 schema 提案 |
 | `check [--stale] [--type <类型>] [--link <关系>] [--limit 100]` | 列出过期和未核实的对象与关系、重复的唯一标识 |
 | `check --rebuild-verified` | 从溯源表重建「关系核实」缓存 |
+| `check --backfill-keys [--type <类型>] [--dry-run]` | 给「唯一标识」为空的有效对象按 key 规则补标识；跳过已合并和算不出的；标识重复的不写，记「疑似重复」候选；重跑幂等 |
 | `confirm --json '[{"oid"}, {"link","from","to"}]'` | 确认事实仍然成立，刷新核实时间 |
 | `unlink --json '[{"link","from","to"}]'` | 直接解除关系（你明确要求时） |
 | `log-question --json '{"question","path","result","gap","objects"}'` | 写一条问题记录（只写一行，不读表） |
@@ -219,6 +221,7 @@ ontology schema reject <提案record_id>...            # 拒绝
 - **region / idc 的推测**：只按 PSM 名后缀（`_sg`、`_my` 等）推出来的 region / idc 置信度低于阈值，只进候选，不自动写入；idc 和 region 固定对应：lf、hl → cn，mycisb、sgcisa → i18n-bd。
 - **写入中途中断**：重跑同一输入会补齐数据，但已写入的属性和关系不会补记溯源。
 - **在飞书里手改关系**：不会更新「关系核实」缓存，手加的关系按「未核实」处理；执行 `ontology check --rebuild-verified` 可按溯源重建（重建出的时间是溯源的写入时间，精确到秒）。
+- **旧数据没有唯一标识**（唯一标识功能之前写入的）：先 `ontology check --backfill-keys --dry-run` 看计划，再去掉 `--dry-run` 执行。冲突的候选不能直接 `accept`，确认是同一对象后 `merge`，`reject` 候选再重跑回填。
 - **只用用户身份**：数据归你个人，不支持机器人身份。
 
 ## 测试

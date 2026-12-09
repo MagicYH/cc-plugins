@@ -36,6 +36,7 @@ description: 审核 ontology 的待确认候选（含变更）、核实过期事
    - 有新情况（换了负责人、状态变了）→ 交给 `ontology-extract` 写成变更操作。
    - 用户说不知道的跳过，不要替用户确认。
 3. 在飞书里手工改过关系、或核实时间看起来不对时，`ontology check --rebuild-verified` 从溯源表重建「关系核实」缓存。
+4. `get --key` 查不到明明存在的对象、或 `check` 发现大量对象没有唯一标识（旧数据）时：先 `ontology check --backfill-keys --dry-run` 把每类型要写入、跳过、冲突的数量给用户看，用户同意后去掉 `--dry-run` 执行。回填产生的「疑似重复」候选内容是 `duplicate_key`，不能 `accept`：让用户确认是不是同一对象，是就 `merge`，然后 `reject` 这条候选、重跑回填。
 
 ## 合并
 
