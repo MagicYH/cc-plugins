@@ -1,10 +1,11 @@
 // todo add：创建待办的独立脚本。写入多维表格「待办」表，按 todo_id 去重，已存在的跳过。
 //   单条：todo add --chat-id oc_x --message-id om_x --title 标题 [--detail] [--due YYYY-MM-DD]
 //                  [--evidence 原文] [--proposer 提出人] [--confidence 0~1] [--chat-name 群名]
-//                  [--executor 人|Bot] [--executor-reason 判定理由]
+//                  [--executor 人|Bot] [--executor-reason 判定理由] --owner-basis @我请求|点名请求|我的承诺|等我决策
 //   批量：todo add --json '[{chat_id, message_id, title, detail, due, evidence, proposer, confidence, chat_name,
-//                            executor, executor_reason}, ...]'
+//                            executor, executor_reason, owner_basis}, ...]'
 //         （支持 --json @file），按 200 条一批串行写入。
+//   owner_basis（归属依据）必填：只记下一步动作人是我的事，缺失或取值不对报 invalid_args，整批不写入。
 //   列出待推进：todo list --pushable [--chat-id oc_x]
 //         执行方为 Bot、状态待处理、没推进过的待办（含上次被规则跳过的），按创建时间正序；不含已拉黑群的待办。
 //   群已拉黑时 todo add 报 chat_ignored，整批不写入。
@@ -35,6 +36,7 @@ function inputsFrom(flags) {
     chat_name: flags['chat-name'],
     executor: flags.executor,
     executor_reason: flags['executor-reason'],
+    owner_basis: flags['owner-basis'],
   }];
 }
 

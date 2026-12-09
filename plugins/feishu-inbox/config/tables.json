@@ -55,6 +55,7 @@
         "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
         "executor": { "name": "执行方", "type": "select", "multiple": false, "options": [{ "name": "人", "hue": "Purple" }, { "name": "Bot", "hue": "Turquoise" }] },
         "executor_reason": { "name": "判定理由", "type": "text" },
+        "owner_basis": { "name": "归属依据", "type": "select", "multiple": false, "options": [{ "name": "@我请求", "hue": "Blue" }, { "name": "点名请求", "hue": "Wathet" }, { "name": "我的承诺", "hue": "Green" }, { "name": "等我决策", "hue": "Orange" }] },
         "push_status": { "name": "推进状态", "type": "select", "multiple": false, "options": [{ "name": "未推进", "hue": "Gray" }, { "name": "已推进", "hue": "Green" }, { "name": "已跳过", "hue": "Orange" }] },
         "push_target": { "name": "推进对象", "type": "text" },
         "pushed_at": { "name": "推进时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },

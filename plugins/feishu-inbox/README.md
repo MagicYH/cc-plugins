@@ -68,12 +68,14 @@
 
 ```bash
 # 单条
-feishu-inbox todo add --chat-id oc_xxx --message-id om_xxx --title "提交预算初稿" \
+feishu-inbox todo add --chat-id oc_xxx --message-id om_xxx --title "提交预算初稿" --owner-basis @我请求 \
   [--detail 说明] [--due 2026-12-08] [--evidence 原文] [--proposer 张三] [--confidence 0.9] [--chat-name 群名] \
   [--executor 人|Bot] [--executor-reason 判定理由]
 # 批量（数组，或 --json @file）
-feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title":"提交预算初稿","evidence":"…"}]'
+feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title":"提交预算初稿","owner_basis":"@我请求","evidence":"…"}]'
 ```
+
+只记下一步动作人是我的事。`owner_basis`（归属依据）必填，取值 `@我请求` / `点名请求` / `我的承诺` / `等我决策`，缺失或取值不对整批报 `invalid_args`。我给别人或 Bot 下的指令、广播类消息（告警、通知、CR 请求）、派给别人的事不记，规则见 feishu-todo-extract 技能。
 
 `todo_id = sha1(chat_id + message_id + 规范化标题)`，已存在的跳过，所以重跑安全。批量按 200 条一批串行写入。
 
@@ -128,7 +130,7 @@ feishu-inbox todo add --json '[{"chat_id":"oc_xxx","message_id":"om_xxx","title"
 | --- | --- | --- |
 | 群组档案 | 一个群 | 群名称、群（群组字段）、chat_id、群描述、群定位、主要议题、活跃度、是否关注、外部群、群链接、水位线(毫秒)、最后消息时间、人类成员数、Bot成员数、Bot群 |
 | 群摘要 | 一个群的一次增量 | 群名称、群、chat_id、时间窗、消息数、摘要、决策与结论、风险与待定、运行ID、生成时间 |
-| 待办 | 一件要我做的事 | 标题、详情、状态（待处理/进行中/已完成/误报）、截止时间、来源群（群组字段）、群名称、群链接、来源消息链接、来源消息ID、原文证据、提出人、置信度、todo_id、创建时间、执行方（人/Bot）、判定理由、推进状态（未推进/已推进/已跳过）、推进对象、推进时间、推进备注 |
+| 待办 | 一件要我做的事 | 标题、详情、状态（待处理/进行中/已完成/误报）、截止时间、来源群（群组字段）、群名称、群链接、来源消息链接、来源消息ID、原文证据、提出人、置信度、todo_id、创建时间、执行方（人/Bot）、判定理由、归属依据（@我请求/点名请求/我的承诺/等我决策）、推进状态（未推进/已推进/已跳过）、推进对象、推进时间、推进备注 |
 | 运行日志 | 一次运行 | 运行ID、开始/结束时间、扫描群数、命中群数、新消息数、新待办数、错误 |
 
 - 「是否关注」未勾选的群就是黑名单：不扫描、不读消息、不提取待办、不推进。可在表里手工取消勾选，或用 `feishu-inbox ignore add <chat_id>`；已写入的待办不受影响。

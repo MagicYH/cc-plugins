@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { todoId, normalizeTitle, parseDue, validateTodo, todoValues, chatLink } from '../lib/todo.js';
+import { todoId, normalizeTitle, parseDue, validateTodo, todoValues, chatLink, OWNER_BASIS } from '../lib/todo.js';
 import { fakeLark, flag, tempEnv, runCli, recordPage } from './helpers.js';
 
-const base = { chat_id: 'oc_1', message_id: 'om_1', title: '提交周报' };
+const base = { chat_id: 'oc_1', message_id: 'om_1', title: '提交周报', owner_basis: '@我请求' };
 
 test('todo_id 对空白、末尾标点、大小写不敏感，对群和消息敏感', () => {
   assert.equal(normalizeTitle('  Review  PR。 '), 'review pr');
@@ -22,9 +22,20 @@ test('parseDue 支持日期（东八区 0 点）、秒、毫秒', () => {
 });
 
 test('validateTodo 校验必填项和置信度', () => {
-  assert.throws(() => validateTodo({ chat_id: 'oc_1', title: 'x' }), /缺少 message_id/);
+  assert.throws(() => validateTodo({ chat_id: 'oc_1', title: 'x', owner_basis: '@我请求' }), /缺少 message_id/);
   assert.throws(() => validateTodo({ ...base, confidence: 2 }), /0~1/);
   assert.equal(validateTodo({ ...base, confidence: '0.9' }).confidence, 0.9);
+});
+
+test('owner_basis 必填且只能取四个值，写入「归属依据」单选', () => {
+  const { owner_basis: _, ...noBasis } = base;
+  assert.throws(() => validateTodo(noBasis), { code: 'invalid_args', message: /缺少 owner_basis/ });
+  assert.throws(() => validateTodo({ ...base, owner_basis: '' }), { code: 'invalid_args' });
+  assert.throws(() => validateTodo({ ...base, owner_basis: '我给 Bot 的指令' }), { code: 'invalid_args', message: /只能是/ });
+  for (const b of OWNER_BASIS) {
+    const v = todoValues(validateTodo({ ...base, owner_basis: ` ${b} ` }), { now: 1 });
+    assert.deepEqual(v.owner_basis, [b]);
+  }
 });
 
 test('todoValues 带上来源群、群链接、消息 ID 和默认状态', () => {
@@ -62,7 +73,7 @@ function todoLark({ existing = [] } = {}) {
 test('todo add 单条：补全群名并写入待办表', async () => {
   const lark = todoLark();
   const { code, out } = await runCli(
-    ['todo', 'add', '--chat-id', 'oc_1', '--message-id', 'om_1', '--title', '提交周报', '--evidence', '@我 明天前交周报'],
+    ['todo', 'add', '--chat-id', 'oc_1', '--message-id', 'om_1', '--title', '提交周报', '--evidence', '@我 明天前交周报', '--owner-basis', '@我请求'],
     tempEnv(), { run: lark.run, now: () => 1000 },
   );
   assert.equal(code, 0);
@@ -94,4 +105,15 @@ test('todo add 超过 200 条时分批串行写入', async () => {
   const sizes = lark.calls.filter((c) => c[1] === '+record-batch-create').map((c) => JSON.parse(flag(c, '--json')).create_records.length);
   assert.deepEqual(sizes, [200, 200, 50]);
   assert.equal(out.data.todos[449].record_id, 'rec49');
+});
+
+test('todo add 批量里有一条缺 owner_basis：整批不写入', async () => {
+  const lark = todoLark();
+  const { owner_basis: _, ...noBasis } = base;
+  const items = [base, { ...noBasis, message_id: 'om_2' }];
+  const { out } = await runCli(['todo', 'add', '--json', JSON.stringify(items)], tempEnv(), { run: lark.run, now: () => 1 });
+  assert.equal(out.ok, false);
+  assert.equal(out.error.code, 'invalid_args');
+  assert.match(out.error.message, /第 2 条待办/);
+  assert.equal(lark.calls.filter((c) => c[1] === '+record-batch-create').length, 0);
 });

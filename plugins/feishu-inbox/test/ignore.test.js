@@ -67,7 +67,7 @@ test('messages 拒绝已拉黑的群，不读消息', async () => {
 
 test('todo add 拒绝已拉黑的群，整批不写入', async () => {
   const l = lark({ chats: [chatRow('oc_a', true), chatRow('oc_b', false)] });
-  const items = [{ chat_id: 'oc_a', message_id: 'om_1', title: '甲' }, { chat_id: 'oc_b', message_id: 'om_2', title: '乙', chat_name: '群b' }];
+  const items = [{ chat_id: 'oc_a', message_id: 'om_1', title: '甲', owner_basis: '@我请求' }, { chat_id: 'oc_b', message_id: 'om_2', title: '乙', chat_name: '群b', owner_basis: '@我请求' }];
   const { out } = await runCli(['todo', 'add', '--json', JSON.stringify(items)], tempEnv(), { run: l.run, now: () => 1 });
   assert.equal(out.error.code, 'chat_ignored');
   assert.match(out.error.message, /oc_b/);

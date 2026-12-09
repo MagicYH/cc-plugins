@@ -22,6 +22,20 @@ export function parseExecutor(value, where = '') {
   return v;
 }
 
+/**
+ * 归属依据：为什么这件事的下一步动作人是我。只有这四种才记待办；
+ * 我给别人或 Bot 下的指令、广播、派给别人的事都不记（规则见 feishu-todo-extract 技能）。
+ */
+export const OWNER_BASIS = Object.freeze(['@我请求', '点名请求', '我的承诺', '等我决策']);
+
+/** 校验归属依据：必填，且只能是 OWNER_BASIS 之一。 */
+export function parseOwnerBasis(value, where = '') {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (!v) throw new InboxError(ErrorCode.INVALID_ARGS, `${where}缺少 owner_basis（${OWNER_BASIS.join(' / ')}）；说不出依据的不是我的待办，不要写入`);
+  if (!OWNER_BASIS.includes(v)) throw new InboxError(ErrorCode.INVALID_ARGS, `${where}的 owner_basis 只能是 ${OWNER_BASIS.join(' / ')}，收到：${value}`);
+  return v;
+}
+
 /** 群的 AppLink：点开直接进入群聊。 */
 export function chatLink(chatId) {
   return `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`;
@@ -82,6 +96,7 @@ export function validateTodo(input, index = 0) {
     chat_name: input.chat_name || undefined,
     executor: parseExecutor(input.executor, where + '的 '),
     executor_reason: input.executor_reason || undefined,
+    owner_basis: parseOwnerBasis(input.owner_basis, where),
   };
 }
 
@@ -105,5 +120,6 @@ export function todoValues(todo, { chatName, now }) {
     created_at: CELL.writeDate(now),
     executor: todo.executor === undefined ? undefined : CELL.writeSelect(todo.executor),
     executor_reason: todo.executor_reason,
+    owner_basis: CELL.writeSelect(todo.owner_basis),
   };
 }
