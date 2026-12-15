@@ -97,6 +97,12 @@ toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 �
 - 安装：`/plugin install toolkit@cc-plugins`
 - 使用：对 Claude 说"写个设计文档""给这个模块写说明"。骨架和完整示例见 `plugins/toolkit/skills/tech-doc/` 下的 `design-doc.md`、`module-doc.md`。
 
+toolkit 还带了个人工作规则（`plugins/toolkit/rules/` 下的 `communication.md`、`engineering.md`）。插件不支持直接装 rules，所以用 SessionStart hook 在会话开始、`/clear` 和上下文压缩后把它们注入上下文，装上插件即生效；与项目 CLAUDE.md 冲突时以项目为准。
+
+- 改规则：直接改 `plugins/toolkit/rules/*.md`，新增的 `.md` 也会被注入（总长不超过 10,000 字符）。
+- 如果 `~/.claude/rules/` 里已经放了同样的文件，删掉它们，否则会重复加载。
+- 不想要这些规则：禁用 toolkit 插件（`/plugin` 里操作），tech-doc 也会一起停用。
+
 ### Ontology（ontology 插件）
 
 用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，让 Claude 按名称检索、沿关系多跳查询（例如「这个库出问题会影响哪些服务」），并从对话里提取实体和关系、查重后写入，拿不准的进候选等人确认。详见 [plugins/ontology/README.md](plugins/ontology/README.md)，设计见 [docs/ontology-design.md](docs/ontology-design.md)。
