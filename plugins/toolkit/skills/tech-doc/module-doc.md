@@ -8,7 +8,7 @@
 2. **总体思路与主流程图**：一段话讲核心思路（为什么这样设计），一张主流程图。
 3. **名词解释**：用表格列出文档里出现的术语、缩写、内部代号、表名/字段名/状态值，每项一句话解释，必要时写它在哪里、取什么值。放在第一屏内容之后、正文之前；章节必须保留，没有需要解释的名词时内容可以留空。
 4. **输入输出**：参数、读的配置/环境变量/外部数据，产出的返回值、写入的文件/表，给一组真实取值。
-5. **接口设计**（必须有）：列出本文涉及的全部接口和结构体定义。每项写清：定义本身（函数/命令/接口的签名，结构体的字段名、类型、含义）、所属文件（路径；新增的写计划新建的路径）、是新增、修改还是沿用、谁调用它。给一组真实取值的调用示例。每个定义只能归属一个文件，其他地方只引用不重复定义，这样多个 agent 并行开发时不会互相覆盖或重复定义。与「输入输出」的分工：输入输出讲一次调用里数据怎么进、怎么出；本节给出可直接照着实现或调用的定义。
+5. **接口设计**（必须有）：列出本文涉及的全部接口和结构体定义。每项写清：定义本身（函数/命令/接口的签名，结构体的字段名、类型、含义）、所属文件（路径；新增的写计划新建的路径）、是新增、修改还是沿用、谁调用它。给一组真实取值的调用示例。每个定义只能归属一个文件，其他地方只引用不重复定义，这样多个 agent 并行开发时不会互相覆盖或重复定义。与「输入输出」的分工：输入输出讲一次调用里数据怎么进、怎么出；本节给出可直接照着实现或调用的定义。对外接口按 SKILL.md「接口写全定义和示例」写。
 6. **分情况处理**：正常、异常、边界分开，每种写触发条件、处理方式、结果。情况多时用表格。
 7. **关键代码**：只放核心判断和数据结构，标来源路径，前面一句话说它解决什么。
 8. **依赖与约束**：依赖的外部命令/服务/权限，哪些约束是硬的、哪些是历史习惯。
@@ -67,7 +67,19 @@ flowchart TD
 | 环境变量 | `FEISHU_INBOX_BASE`，换机器时用它找回表格 | 同 `--bind` 的取值 |
 | 模板 | `config/tables.json`，定义 4 张表和每列的名字、类型 | 待办表的 `due` 列叫「截止时间」，类型 `datetime` |
 
-**输出**：一段 JSON，同时写配置文件。例如本地已有配置时再跑一次：
+**输出**：一段 JSON，同时写配置文件。成功时 `data` 的字段：
+
+| 字段 | 类型 | 必有 | 含义 |
+|---|---|---|---|
+| `action` | string | 是 | `bound` / `reused` / `env` / `discovered` / `created`，即流程图里走的哪条路 |
+| `base_token` | string | 是 | 多维表格的 token |
+| `url` | string \| null | 是 | 多维表格链接；`--bind` 只传 token 且没有旧配置时为 `null`（见已知问题） |
+| `open_id` | string | 是 | 当前登录用户的 open_id |
+| `tables` | object | 是 | 表 key（`chats`、`digests`、`todos`、`runs`）到 table_id 的映射 |
+| `config_path` | string | 是 | 配置文件的绝对路径 |
+| `notes` | string[] | 否 | 提示信息，比如缺 `search:docs:read` 时没按名称找表格 |
+
+例如本地已有配置时再跑一次：
 
 ```json
 {
@@ -77,13 +89,30 @@ flowchart TD
     "base_token": "bascnAbCdEf123",
     "url": "https://example.feishu.cn/base/bascnAbCdEf123",
     "open_id": "ou_7d8a6e6ed2c3f0a1b2c3d4e5f6a7b8c9",
-    "tables": { "chats": "tblK1a2b3c", "digests": "tblD4e5f6g", "todos": "tblT7h8i9j", "runs": "tblR0k1l2m" },
+    "tables": {
+      "chats": "tblK1a2b3c",
+      "digests": "tblD4e5f6g",
+      "todos": "tblT7h8i9j",
+      "runs": "tblR0k1l2m"
+    },
     "config_path": "/home/magic/.config/feishu-inbox/config.json"
   }
 }
 ```
 
-`action` 说明这次走了流程图里的哪条路。配置文件里比返回值多存了每列的字段 ID、`mapping` 和 `settings`（扫描参数），后续命令都靠它定位表和列。
+失败时统一是 `{"ok": false, "error": {"code", "message"}}`（`lib/cli.js` 把 `InboxError` 转成这个格式）。例如搜到两张同名表格：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "ambiguous",
+    "message": "找到 2 个名为「群消息助理」的多维表格，请让用户选一个后用 --bind 绑定：https://example.feishu.cn/base/bascnAbCdEf123、https://example.feishu.cn/base/bascnXyZ789"
+  }
+}
+```
+
+配置文件里比返回值多存了每列的字段 ID、`mapping` 和 `settings`（扫描参数），后续命令都靠它定位表和列。
 
 ## 分情况处理
 
