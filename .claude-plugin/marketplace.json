@@ -26,6 +26,11 @@
       "name": "ontology",
       "source": "./plugins/ontology",
       "description": "Palantir 式 ontology：用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，供 Claude 检索、多跳查询，并从对话中提取实体和关系、查重后写入"
+    },
+    {
+      "name": "toolstat",
+      "source": "./plugins/toolstat",
+      "description": "统计工具、skill、MCP、subagent 的调用量，提供查询、HTML 报表、可用项清单，以及经用户确认后清理低频 skill 和 subagent"
     }
   ]
 }

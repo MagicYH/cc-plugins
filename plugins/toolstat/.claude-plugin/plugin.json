@@ -1,0 +1,6 @@
+{
+  "name": "toolstat",
+  "description": "统计工具、skill、MCP、subagent 的调用量，提供查询、HTML 报表、可用项清单，以及经用户确认后清理低频 skill 和 subagent",
+  "version": "0.1.0",
+  "author": { "name": "magic" }
+}

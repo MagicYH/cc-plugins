@@ -82,6 +82,34 @@ cc-plugins/
 
 在助理 bot 的会话里让它"拉个群，把 X、Y 拉进来"：助理用 `botmux create-group` 建群（owner、助理和指定 bot 都在群里），再用 `muxboard patrol add` 登记到巡检表。
 
+### 配合 OpenViking：只用用户原话检索记忆
+
+在 OpenViking 里配置一条 `recallQueryFilters` 规则，检索前只保留 `<user_message>` 里的用户原话；没有该标签时按全文检索。
+
+- 背景：botmux 会把注入的上下文和用户消息一起交给 Claude，用户原话包在 `<user_message>…</user_message>` 里。openviking-memory 插件的 UserPromptSubmit 钩子把整段 prompt 拿去检索，注入内容会污染检索结果。
+- 不另写钩子：所有插件的钩子收到同一份输入，别的插件改不了 OpenViking 收到的内容；OpenViking 自带 `recallQueryFilters`（sed 风格规则，检索前改写 query）。
+- 配置：写到 `~/.openviking/ovcli.conf`（JSON）。
+
+  ```json
+  {
+    "plugin": {
+      "claude_code": {
+        "recallQueryFilters": [
+          "s/(?:^(?=[\\s\\S]*<user_message)|<\\/user_message>)[\\s\\S]*?(?:<user_message[^>]*>|$)/\n/g"
+        ]
+      }
+    }
+  }
+  ```
+
+  不要用环境变量 `OPENVIKING_RECALL_QUERY_FILTERS`：它按逗号拆分规则，而这条规则含逗号。
+- 效果（已用 OpenViking 的 `lib/input-filters.mjs` 实测）：
+  - 有 `<user_message>`：只保留所有块的内容，多块按换行拼接，标签可带属性。
+  - 没有该标签（如人工直接输入）：原文不变，按全文检索。
+  - 标签存在但内容为空：检索词为空，OpenViking 按 `short_query` 跳过本轮检索。
+- 可选：把同一条规则加到 `captureFilters`，避免注入内容被存成记忆。副作用是 capture 侧的 s 规则也会改写工具输入输出里的字符串，仅在其中含 `<user_message>` 时生效。
+- 参考：[OpenViking](https://github.com/volcengine/OpenViking) 的 `examples/agent-hook-plugin`，规则语法见 `hosts/codex/README.md` 的 Input filters 一节。
+
 ### 飞书群消息助理（feishu-inbox 插件）
 
 以用户本人身份找出有新消息的群，总结每个群在做什么，抽取与我相关的待办，全部写入多维表格「群消息助理」。不需要把机器人拉进群；可选地在只有我一个人、其余是 Bot 的群里，由应用机器人 @ 等待指示的 Bot 推进不需要人做的待办。详见 [plugins/feishu-inbox/README.md](plugins/feishu-inbox/README.md)。
@@ -102,6 +130,17 @@ toolkit 还带了个人工作规则（`plugins/toolkit/rules/` 下的 `communica
 - 改规则：直接改 `plugins/toolkit/rules/*.md`，新增的 `.md` 也会被注入（总长不超过 10,000 字符）。
 - 如果 `~/.claude/rules/` 里已经放了同样的文件，删掉它们，否则会重复加载。
 - 不想要这些规则：禁用 toolkit 插件（`/plugin` 里操作），tech-doc 也会一起停用。
+
+### 调用统计（toolstat 插件）
+
+统计工具、skill、MCP、subagent 的调用量，用于找出低频项并精简。hook 以异步方式记录每次调用（含失败）和用户直接输入的 `/命令`，存到 `~/.claude/toolstat/toolstat.db`（Node 自带的 SQLite），不拖慢工具调用。
+
+- 安装：`/plugin install toolstat@cc-plugins`，需要 Node 22.5 及以上。
+- 首次使用：运行 `toolstat import`，从 `~/.claude/projects` 的会话记录补历史，可重复执行。
+- 查询：`toolstat report`（排行）、`toolstat html`（图表页面）、`toolstat inventory`（可用的 skill、subagent、MCP）。也可以直接问 Claude。
+- 清理：`toolstat prune-candidates` 只列出低频项。`toolstat remove` 不带 `--confirm` 时只预演，技能要求先经用户确认再执行；`toolstat restore` 可还原。
+  - 用户级、项目级的文件：移到回收目录。
+  - 插件和内置的项：在 `~/.claude/settings.json` 的 `permissions.deny` 加规则，不用关闭整个插件。已实测：deny 能拦住调用，但名称仍在可用清单里，省不了上下文。
 
 ### Ontology（ontology 插件）
 
