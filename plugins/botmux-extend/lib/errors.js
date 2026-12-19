@@ -1,7 +1,7 @@
 // 所有可预期的失败都抛 MuxError，由 cli.js 统一转成 {"ok": false, "error": {...}}。
 export class MuxError extends Error {
   /**
-   * @param {string} code 错误码，见 docs/task-board-design.md「错误码汇总」
+   * @param {string} code 错误码，见 docs/botmux-extend/task-board-design.md「错误码汇总」
    * @param {string} message 给 bot 看的说明
    */
   constructor(code, message) {

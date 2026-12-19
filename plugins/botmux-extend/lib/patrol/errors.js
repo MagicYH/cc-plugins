@@ -1,4 +1,4 @@
-// 巡检专用错误码，见 docs/patrol-design.md 附录 B。沿用 lib/errors.js 的 MuxError 和通用错误码。
+// 巡检专用错误码，见 docs/botmux-extend/patrol-design.md 附录 B。沿用 lib/errors.js 的 MuxError 和通用错误码。
 import { ErrorCode } from '../errors.js';
 
 export const PatrolErrorCode = Object.freeze({

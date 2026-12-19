@@ -1,6 +1,6 @@
 # muxboard 端到端测试
 
-在真实的飞书环境里运行 `muxboard`，检查看板记录、工作群和群消息是否符合设计文档（`docs/task-board-design.md`）。
+在真实的飞书环境里运行 `muxboard`，检查看板记录、工作群和群消息是否符合设计文档（`docs/botmux-extend/task-board-design.md`）。
 
 **副作用**：每次运行都会在看板里新建记录，在来源群和 `split` 新建的工作群里发消息。`split` 会把来源群里的人和 bot 拉进新群，来源群里有其他 bot 时它们也会进群。测试数据不清理。飞书没有解散群的命令，需要时手动解散。
 

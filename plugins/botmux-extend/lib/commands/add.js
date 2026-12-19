@@ -1,4 +1,4 @@
-// muxboard add —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard add」。
+// muxboard add —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard add」。
 
 import { MuxError, ErrorCode } from '../errors.js';
 import { requireFlag, requirePositional } from '../args.js';

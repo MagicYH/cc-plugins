@@ -1,6 +1,6 @@
 # ontology
 
-把人员、PSM、部署流水线、依赖资源、待办及其关系存进飞书多维表格，Claude 可以按名称检索、沿关系多跳查询，并在对话里出现新事实时自动提取、查重后写入。拿不准的进「候选」等你确认，超出 schema 的进「schema 提案」等你采纳。以**用户本人身份**读写表格。原理和取舍见 [docs/ontology-design.md](../../docs/ontology-design.md)。
+把人员、PSM、部署流水线、依赖资源、待办及其关系存进飞书多维表格，Claude 可以按名称检索、沿关系多跳查询，并在对话里出现新事实时自动提取、查重后写入。拿不准的进「候选」等你确认，超出 schema 的进「schema 提案」等你采纳。以**用户本人身份**读写表格。原理和取舍见 [docs/ontology/ontology-design.md](../../docs/ontology/ontology-design.md)。
 
 ## 怎么用
 

@@ -112,7 +112,7 @@ flowchart TD
 | dnd_deferred | 免打扰时段没有发送。patrol 命令以失败码返回（`ok:false`，`error.code` 为 `dnd_deferred`），调用方视为正常、不重试 |
 | claim / 占位 / 建群中 | 建群前用 `butler delegate claim` 把委派从「已确认」改成「建群中」并写入占位值，抢到占位的一方才建群，防止两个会话同时为一件事建群 |
 | 已告知 | 待办表新列，已经在汇总里告诉过我的待办 |
-| patrol / 巡检表 | botmux-extend 的工作群巡检和它的表格「工作群巡检」，见 `docs/patrol-design.md` |
+| patrol / 巡检表 | botmux-extend 的工作群巡检和它的表格「工作群巡检」，见 `docs/botmux-extend/patrol-design.md` |
 
 ## 5. 方案选型与取舍
 

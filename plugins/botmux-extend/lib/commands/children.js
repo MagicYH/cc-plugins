@@ -1,4 +1,4 @@
-// muxboard children —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard children」。
+// muxboard children —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard children」。
 
 import { requirePositional } from '../args.js';
 import { MuxError, ErrorCode } from '../errors.js';

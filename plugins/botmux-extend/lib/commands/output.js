@@ -1,4 +1,4 @@
-// muxboard output —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard output」。
+// muxboard output —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard output」。
 
 import { requirePositional } from '../args.js';
 

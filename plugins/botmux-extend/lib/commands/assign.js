@@ -1,4 +1,4 @@
-// muxboard assign —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard assign」。
+// muxboard assign —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard assign」。
 
 import { MuxError, ErrorCode } from '../errors.js';
 import { requireFlag, requirePositional } from '../args.js';

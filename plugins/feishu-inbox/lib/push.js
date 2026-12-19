@@ -1,7 +1,7 @@
 // 待办推进：Bot 群判定、群历史统计、推进规则。规则是纯函数，命令只负责取数和发送。
 //
 // 为什么规则写在 CLI 里：Bot 之间互相 @ 会唤醒对方，规则只写在提示词里，模型判断失误就可能形成循环
-// （沿用 botmux-extend docs/patrol-design.md 第 3.5 节）。
+// （沿用 botmux-extend docs/botmux-extend/patrol-design.md 第 3.5 节）。
 //
 // 用到的接口（lark-cli 1.0.100 源码与实测）：
 // - 成员：`im +chat-members-list --chat-id oc_x --page-all --as user` → data.users[] = {member_id, name}，

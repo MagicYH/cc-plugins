@@ -1,4 +1,4 @@
-// muxboard init —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard init」。
+// muxboard init —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard init」。
 
 import { requireFlag } from '../args.js';
 import { MuxError, ErrorCode } from '../errors.js';

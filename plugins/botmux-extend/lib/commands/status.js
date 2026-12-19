@@ -1,4 +1,4 @@
-// muxboard status —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard status」。
+// muxboard status —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard status」。
 
 import { MuxError, ErrorCode } from '../errors.js';
 import { requirePositional } from '../args.js';

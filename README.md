@@ -71,7 +71,7 @@ cc-plugins/
 
 ### 工作群巡检（patrol 技能）
 
-助理 bot 定时巡检 owner 登记在巡检表里的工作群：提炼各群目标、总结进展写入多维表格，按规则推进（@ 群里负责的 bot）或提醒 owner，最后在单聊里给 owner 发汇总。设计见 [docs/patrol-design.md](docs/patrol-design.md)。
+助理 bot 定时巡检 owner 登记在巡检表里的工作群：提炼各群目标、总结进展写入多维表格，按规则推进（@ 群里负责的 bot）或提醒 owner，最后在单聊里给 owner 发汇总。设计见 [docs/botmux-extend/patrol-design.md](docs/botmux-extend/patrol-design.md)。
 
 - 配置文件默认为 `~/.config/muxboard/patrol.json`，可用 `MUXBOARD_PATROL_CONFIG` 指定其他路径。
 - 首次使用：在助理 bot 的 botmux 会话里执行 `muxboard patrol init`，建表（或用 `--bind` 绑定已有的表）并写入配置。
@@ -144,7 +144,7 @@ toolkit 还带了个人工作规则（`plugins/toolkit/rules/` 下的 `communica
 
 ### Ontology（ontology 插件）
 
-用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，让 Claude 按名称检索、沿关系多跳查询（例如「这个库出问题会影响哪些服务」），并从对话里提取实体和关系、查重后写入，拿不准的进候选等人确认。详见 [plugins/ontology/README.md](plugins/ontology/README.md)，设计见 [docs/ontology-design.md](docs/ontology-design.md)。
+用飞书多维表格存人员、PSM、部署流水线、依赖资源、待办及其关系，让 Claude 按名称检索、沿关系多跳查询（例如「这个库出问题会影响哪些服务」），并从对话里提取实体和关系、查重后写入，拿不准的进候选等人确认。详见 [plugins/ontology/README.md](plugins/ontology/README.md)，设计见 [docs/ontology/ontology-design.md](docs/ontology/ontology-design.md)。
 
 - 安装：`/plugin install ontology@cc-plugins`，另需 lark-cli 并以用户身份登录（scope 见插件 README）。
 - 首次使用：`ontology init` 建表（`ontology-setup` 技能），之后对 Claude 提问即可（`ontology-query` 技能）；对话里的新事实由 `ontology-extract` 技能提取，候选由 `ontology-review` 技能审核。

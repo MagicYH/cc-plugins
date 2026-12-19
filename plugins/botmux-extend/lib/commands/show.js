@@ -1,4 +1,4 @@
-// muxboard show —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard show」。
+// muxboard show —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard show」。
 
 import { requirePositional } from '../args.js';
 import { Status } from '../constants.js';

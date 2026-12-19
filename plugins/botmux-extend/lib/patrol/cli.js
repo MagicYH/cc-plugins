@@ -1,4 +1,4 @@
-// `muxboard patrol <子命令>` 的分发与运行时依赖组装。见 docs/patrol-design.md。
+// `muxboard patrol <子命令>` 的分发与运行时依赖组装。见 docs/botmux-extend/patrol-design.md。
 
 import { MuxError } from '../errors.js';
 import { createChat } from '../chat.js';

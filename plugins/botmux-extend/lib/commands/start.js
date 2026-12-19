@@ -1,4 +1,4 @@
-// muxboard start —— 行为见 docs/task-board-design.md 第 6.2 节「muxboard start」。
+// muxboard start —— 行为见 docs/botmux-extend/task-board-design.md 第 6.2 节「muxboard start」。
 
 import { requirePositional } from '../args.js';
 import { Status } from '../constants.js';
