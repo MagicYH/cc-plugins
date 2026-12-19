@@ -26,7 +26,7 @@
 
 ## 2. 背景与要解决的问题
 
-我在很多群里，每天被各种消息 @。feishu-inbox 能扫群、抽待办，但有两个问题：
+我在很多群里，每天被各种消息 @。feishu-inbox 能扫群、抽待办，但有三个问题：
 
 - **记得太多**：Bot 发来的"请处理 XX"、等我说"继续"的确认、别人随口问的小问题，都会被记成我的待办；同一件事讨论几轮就记出几条，多到处理不过来。
 - **处理完还要手动销账**：事情在群里已经回复或办完了，待办状态还得我自己去表里改。
@@ -64,7 +64,8 @@ flowchart TD
     end
     subgraph 管家段["管家段（botmux 定时，助理 Bot 身份）"]
         R1[巡检所有登记的群<br/>muxboard patrol] --> R2[回流：读巡检表<br/>交付→验收待办；卡住/待决策→升级待办]
-        R2 --> R3[执行已确认的委派：<br/>占位→建群→落表→登记→派活]
+        R2 --> RX[过期：butler delegate expire<br/>待确认超 7 天→已过期，建群中超时→退回已确认]
+        RX --> R3[补做派活、执行已确认的委派：<br/>占位→建群→落表→登记→派活]
         R3 --> R4[列出待提议的委派]
         R4 --> R5[一条单聊汇总：<br/>要你判断 / 已自动关闭 / 可能已处理 /<br/>拟委派 / 委派进展 / 顺手看看]
     end
@@ -105,14 +106,14 @@ sequenceDiagram
     else 有候选群
         loop 每个候选群一个 worker，最多同时 3 个
             Collect->>Triage: 4. 派 subagent（candidate 对象）
-            Triage->>CLI: 5. butler messages oc_7d1e0b2f
+            Triage->>CLI: 5. butler messages oc_7d1e0b2f --out /tmp/butler/oc_7d1e0b2f.json
             CLI->>Lark: --as user 读水位线之后的消息
-            CLI-->>Triage: 压缩后的消息（from_me、mentions_me、from_bot）
+            CLI-->>Triage: count、last_create_time、has_more，消息写入文件（含 from_me、mentions_me、from_bot）
             Triage->>CLI: 6. butler todo list --open --chat-id oc_7d1e0b2f
             CLI->>Table: 读待办（本群待处理或进行中、非衍生、去向不是委派）
             loop 每条未禁止自动关闭的待办
                 alt 有结果证据（对方确认、审批通过、合入被确认、取消或转人）
-                    Triage->>CLI: 7. butler todo close T8c41d2 --by 自动 --message-id om_x100b5a02 --evidence 原文
+                    Triage->>CLI: 7. butler todo close T8c41d2 --by 自动 --message-id om_x100b5a02,om_x100b5a1c --evidence 原文
                     CLI->>Table: 状态=已完成，写关闭方式、关闭依据、关闭时间
                 else 只有我的回复、对方还在追问、拿不准
                     Note over Triage: 不关，超过 7 天由「可能已处理」兜底
@@ -141,7 +142,7 @@ sequenceDiagram
                     end
                 end
             end
-            Triage-->>Collect: 9. 交回待写事项、glance、计数、last_create_time
+            Triage-->>Collect: 9. 交回 ok、last_create_time、has_more、todos、glance、dropped、auto_closed
         end
         Collect->>CLI: 10. butler todo add（全部群的待写事项，JSON 数组）
         CLI->>Table: 写待办新行，委派的写委派状态=待提议、委派编号 D3a7f2c
@@ -157,6 +158,7 @@ sequenceDiagram
     CLI->>Table: 读去向=原地推进（或去向为空的老数据）、没推进过的待办
     loop 每个群只推最早的一条
         Collect->>CLI: 13. butler members oc_7d1e0b2f
+        CLI->>Lark: --as user 读群成员，--as bot 查本机应用的机器人
         alt 是 Bot 群，且本机应用的机器人在群里
             Collect->>CLI: 14. butler push --chat oc_7d1e0b2f --todo-id 待办ID --bot 等指示的Bot --text 正文 --send
             CLI->>Lark: 以本机应用的机器人身份在源群 @ 等指示的 Bot
@@ -244,7 +246,7 @@ sequenceDiagram
             CLI->>Table: 卡点中未勾选时新建卡点待办并勾选，已勾选时 created=false
         else attention 为假
             Run->>CLI: 7e. butler delegate unblock D3a7f2c
-            CLI->>Table: 清掉卡点中，待处理的卡点待办改已完成，没勾时 changed=false
+            CLI->>Table: 清掉卡点中，待处理的卡点待办改已完成（关闭方式=委派回流），没勾时 changed=false
         end
         loop 决策：待决策行里每个带事项标识的事项
             Run->>CLI: 7f. butler delegate followup D3a7f2c --kind 决策 --key 幂等实现-唯一索引还是Redis锁
@@ -256,8 +258,13 @@ sequenceDiagram
     end
     Run->>CLI: 8. butler delegate expire
     CLI->>Table: 待确认超 7 天改已过期（去向改我来判断），建群中超 60 分钟退回已确认
-    opt 委派进行中，但巡检表没有它的工作群或没有目标
-        Run->>Patrol: 9. 补做图 3 第 4～6 步：patrol add、update --goal、kickoff
+    loop 每个进行中的委派
+        alt 巡检表没有它的工作群或没有目标
+            Run->>Patrol: 9a. 补做图 3 第 4～6 步：patrol add、update --goal、kickoff
+        else 已登记且有目标
+            Run->>Patrol: 9b. muxboard patrol kickoff oc_9c2a51e8 --bot cli_a5f3e2d1 --text 任务说明
+            Note over Patrol: 群里已有【管家派活】返回 already_kicked_off，没有就补发，免打扰时段返回 dnd_deferred
+        end
     end
     Run->>CLI: 10. butler delegate list --state 已确认
     loop 每条已确认的委派
@@ -289,7 +296,8 @@ sequenceDiagram
 | 4 | butler-run | `muxboard patrol update` | 写巡检表 | `goal_already_set`：去掉 `--goal`、`--title` 重试一次 |
 | 5～7 | butler-run | `butler delegate list`、`muxboard patrol show --progress`、`butler delegate set / followup / unblock`、`butler todo close --by 委派回流` | 读巡检表；读写待办 | 全部读表判定、`followup` 按 todo_id 去重，出错可整轮重跑 |
 | 8 | butler-run | `butler delegate expire` | 写待办 | 下一轮重跑 |
-| 9～11 | butler-run | 见图 3 | 写待办、巡检表 | 见图 3 |
+| 9 | butler-run | `muxboard patrol add / update --goal / kickoff` | 写巡检表 | `kickoff` 返回 `already_kicked_off` 表示已派过；`dnd_deferred` 或出错时下一轮再跑 |
+| 10～11 | butler-run | 见图 3 | 写待办、巡检表 | 见图 3 |
 | 12 | butler-run | `butler delegate list`、`butler todo list`、`butler log glance list` | 读待办、运行日志 | `config_incomplete`：汇总提示我执行 `butler init` |
 | 13 | butler-run | `muxboard patrol report --text` | — | `dnd_deferred`：不执行第 14 步，下一轮重发 |
 | 14 | butler-run | `butler delegate propose`、`butler todo notified`、`butler log glance notified` | 写待办、运行日志 | 只在第 13 步发出后执行 |
@@ -331,7 +339,7 @@ sequenceDiagram
             Caller->>Patrol: 5. muxboard patrol update oc_9c2a51e8 --goal 目标 --title 标题
             Caller->>Patrol: 6. muxboard patrol kickoff oc_9c2a51e8 --bot cli_a5f3e2d1 --text 任务说明
             alt 免打扰时段
-                Patrol-->>Caller: ok=false，dnd_deferred，不重试
+                Patrol-->>Caller: ok=false，dnd_deferred，本轮不重试，下一轮图 2 第 9b 步补发
             else 群里已有【管家派活】
                 Patrol-->>Caller: already_kicked_off
             else 正常发送
@@ -349,7 +357,7 @@ sequenceDiagram
 | 3 | 同上 | `butler delegate start` | 写待办、群组档案 | 委派已有工作群时报 `invalid_state`，多出的 chat_id 写进汇总 |
 | 4 | 同上 | `muxboard patrol add` | 写巡检表 | 已登记时返回现有行，可重跑 |
 | 5 | 同上 | `muxboard patrol update --goal` | 写巡检表 | `goal_already_set` 视为成功 |
-| 6 | 同上 | `muxboard patrol kickoff` | 读巡检表 | `dnd_deferred`：不重试；`not_registered`、`bot_unresolved` 等写进汇总 |
+| 6 | 同上 | `muxboard patrol kickoff` | 读巡检表 | `dnd_deferred` 或出错：本轮不重试，下一轮图 2 第 9b 步补发；`not_registered`、`bot_unresolved` 等写进汇总 |
 
 **图 4 单聊确认**（助理会话收到我的单聊消息）
 
@@ -515,31 +523,7 @@ sequenceDiagram
 
 ### 6.2 模块与调用关系
 
-```mermaid
-sequenceDiagram
-    participant Cron as 本机 cron
-    participant Collect as butler-collect（用户身份）
-    participant Table as 管家表格
-    participant Run as butler-run（助理 Bot 会话）
-    participant Patrol as muxboard patrol
-    participant Botmux as botmux create-group
-    participant Me as 我（单聊）
-
-    Cron->>Collect: claude -p "/butler-collect"
-    Collect->>Table: butler todo add（类型、去向）
-    Note over Run: botmux 定时发「执行管家巡检」
-    Run->>Patrol: begin / 派 worker / update（不发 patrol 汇总）
-    Run->>Patrol: show --progress
-    Run->>Table: butler delegate list / followup / set
-    Run->>Table: butler delegate claim（已确认→建群中）
-    Run->>Botmux: create-group --bot 助理 --bot Beta
-    Run->>Table: butler delegate start（写工作群）
-    Run->>Patrol: add / update --goal / kickoff
-    Run->>Me: muxboard patrol report（一条汇总）
-    Run->>Table: butler delegate propose、butler todo notified
-    Me->>Run: 确认 D3a7f2c
-    Run->>Table: butler delegate confirm D3a7f2c
-```
+各模块在一轮里的调用顺序见第 3.1 节整体时序。
 
 新增、修改、沿用：
 
@@ -843,7 +827,7 @@ stateDiagram-v2
 | `claim` | `<code>` | 已确认 → 建群中（上限检查和二次确认通过时），写占位值 |
 | `start` | `<code> --chat <chat_id>` | 建群中 → 进行中（已有工作群时报 `invalid_state`，message 里带两个 chat_id）；写工作群、工作群ID、开工时间；原待办状态改进行中；工作群加入黑名单 |
 | `followup` | `<code> --kind 验收\|卡点\|决策 --key <标识> [--detail <详情>] [--category <类型>]` | 委派须为进行中或待验收；同一事项（同一 todo_id）已存在时跳过。`--kind 卡点` 时：原待办「卡点中」已勾选就跳过（`created:false`），否则新建并勾选「卡点中」。`--category` 只能是待办类型的 4 个取值，否则报 `invalid_args` |
-| `unblock` | `<code>` | 巡检表需人工关注已取消时调用：清掉原待办的「卡点中」，把这个委派下状态为待处理的卡点待办改为已完成。没勾「卡点中」时什么都不做，返回 `changed:false` |
+| `unblock` | `<code>` | 巡检表需人工关注已取消时调用：清掉原待办的「卡点中」，把这个委派下状态为待处理的卡点待办改为已完成，关闭方式写 `委派回流`、写关闭时间。没勾「卡点中」时什么都不做，返回 `changed:false` |
 | `set` | `<code> --state 待验收\|进行中\|已完成` | 进行中 → 待验收；待验收 → 进行中（打回，同时把状态为待处理的验收待办改为「误报」，表示作废）；进行中或待验收 → 已完成（原待办和未关闭的衍生待办一起改为已完成，关闭方式写 `委派回流`） |
 | `expire` | 无 | 提议超过 `proposal_expire_days` 天的待确认 → 已过期（原待办处理同 reject）；占位超过 `claim_timeout_minutes` 分钟的建群中 → 已确认 |
 
@@ -1363,7 +1347,7 @@ butler todo list --open --chat-id oc_7d1e0b2f
 
 规则（写在命令里）：
 
-- `close --by 自动` 遇到「禁止自动关闭」已勾选的待办，报 `auto_close_blocked`，不改；`--evidence` 不能为空，自动关闭还必须带 `--message-id`（证据要能回到原消息，有多条时逗号分隔，最后一条是结果证据）。命令只检查格式，「是不是结果证据」由分诊 worker 按第 8.1 节「关闭标准」判断。
+- `close --by 自动` 遇到「禁止自动关闭」已勾选的待办，报 `auto_close_blocked`，不改；`--evidence` 不能为空，自动关闭还必须带 `--message-id`：列出 `--evidence` 里每条原文对应的消息 ID，逗号分隔、按时间先后，最后一条是结果证据；证据里有我的回复时，我的回复排在前面，但不能只有我的回复。命令只检查格式，「是不是结果证据」由分诊 worker 按第 8.1 节「关闭标准」判断。
 - `close` 对已完成的待办不重复写，返回 `changed:false`；`reopen` 对未关闭的待办同样返回 `changed:false`。
 - `append` 对已完成或误报的待办报 `invalid_state`：事情已关闭又有新进展时，由分诊判断是重开（单聊提示我）还是新事。同一 `message_id` 已追加过就跳过，所以重跑安全。
 
@@ -1378,7 +1362,7 @@ data（三个子命令相同）：
 | `changed` | boolean | 是 | 是否有写入 |
 
 ```bash
-butler todo close T8c41d2 --by 自动 --message-id om_x100b5a02 --evidence "审批 Bot：DB-8812 审批通过；王璐：收到，开始执行"
+butler todo close T8c41d2 --by 自动 --message-id om_x100b5a02,om_x100b5a1c --evidence "审批 Bot：DB-8812 审批通过；王璐：收到，开始执行"
 ```
 
 ```json
@@ -1512,7 +1496,7 @@ butler todo close T8c41d2 --by 自动 --message-id om_x100b5a02 --evidence "审�
 - 我回复了但对方还在追问、存在分歧，或者有人只说了"稍后看""快好了""我改一下"，都不关。
 - 能指出具体的消息 ID 才关；拿不准一律不关，留给「可能已处理」兜底。
 
-满足标准时执行 `butler todo close <code> --by 自动 --message-id <我的回复ID,结果消息ID> --evidence <两条原文>`。
+满足标准时执行 `butler todo close <code> --by 自动 --message-id <证据消息ID,...> --evidence <各条原文>`：`--message-id` 按时间先后列出每条证据的消息 ID，最后一条是结果证据（如 `om_x100b5a02,om_x100b5a1c`：审批 Bot 的通过通知、王璐的确认）；证据里有我的回复时排在前面，但不能只有我的回复。
 
 **关闭标准**（衍生待办不由收件段关，一并列出是为了在一处说清）：
 
@@ -1556,7 +1540,33 @@ flowchart TD
 
 **不重复委派**：源群如果是某个委派的工作群，它已经被拉黑，收件段读不到，事情由巡检处理。同一件事已有待提议或待确认的委派（同源群、标题意思相同）时，不再写新的委派。
 
-收件段每轮结束时用 `butler log` 写运行日志，带上丢弃数、原地推进数、自动关闭数和顺手看看。
+**一轮的顺序**（技能 `butler-collect`，对应第 3.1 节图 1：本节第 1～7 步对应图中第 2、3、4～9、10、11、12～14、15 步）：
+
+1. `lark-cli auth status`，用户身份不可用时停止、不写表。记下开始时间（毫秒），作为 `run_id`。
+2. `butler scan`。`candidates` 为空时跳到第 6 步。
+3. 每个候选群派一个分诊 worker（最多同时 3 个）。worker 执行 `butler messages <chat_id> --out /tmp/butler/<chat_id>.json`：不传 `--since-ms` 时从群组档案的水位线开始读，新群回看 `lookback_days` 天；消息写文件，stdout 只给 `count`、`last_create_time`、`has_more`、`out`。再执行 `butler todo list --open --chat-id <chat_id>`，按上面的规则自动销账、追加同议题、分诊。worker 交回一段 JSON，不交回消息原文：
+
+   ```json
+   {
+     "chat_id": "oc_7d1e0b2f",
+     "name": "支付中台研发群",
+     "ok": true,
+     "message_count": 23,
+     "last_create_time": 1766109500000,
+     "has_more": false,
+     "todos": [],
+     "glance": [{ "title": "赵磊问脚本放哪了", "chat_name": "支付中台研发群", "chat_link": "https://applink.feishu.cn/client/chat/open?openChatId=oc_7d1e0b2f" }],
+     "dropped": 4,
+     "auto_closed": 1,
+     "error": null
+   }
+   ```
+
+   `todos` 的元素是第 7.3 节 `todo add` 请求里的一项。`messages` 报 `chat_ignored` 或 worker 出错时 `ok` 为 false。
+4. 全部 worker 交回后，把各群的 `todos` 合成一个数组，调用一次 `butler todo add`。整批失败时不做第 5 步，下一轮重读（按 todo_id 去重，不会重复写入）。
+5. 对 `ok` 为 true 且 `last_create_time` 非空的群，执行 `butler commit <chat_id> --watermark-ms <last_create_time>`；失败的群不推进，下一轮重读。`has_more` 为 true 的群下一轮接着读。水位线放在 `todo add` 之后，保证待办写进表之前不会跳过这批消息。
+6. 原地推进（`candidates` 为空时也做，上一轮被拦下的在这里重试）：`butler todo list --pushable`；按群分组，每个群执行 `butler members <chat_id>`，它以用户身份（`lark-cli im +chat-members-list --as user`）读成员，以机器人身份（`lark-cli whoami --as bot` 和 `/open-apis/bot/v3/info`）查本机应用的机器人，返回 `is_bot_group`、`self_bot_in_group`、`bots`；两者都为 true 的群只推最早的一条，`butler push --chat <chat_id> --todo-id <todo_id> --bot <app_id> --text <正文> --send`，以本机应用的机器人身份发出。`push` 返回 `skipped`（`quiet_hours`、`too_soon`、`awaiting_reply`、`daily_limit`）是正常拦截，下一轮重试。
+7. `butler log` 写运行日志，带上 `scanned`、`hits`、`messages`、`todos`、`errors` 和本轮的丢弃数、原地推进数、自动关闭数、顺手看看（各 worker 交回的 `dropped`、`auto_closed`、`glance` 合计）。
 
 ### 8.2 管家段：一轮
 
@@ -1572,7 +1582,7 @@ flowchart TD
    | 委派进行中，进展里 Bot 报告已交付（如贴了 MR 链接），现状不是已完成 | 先 `followup <code> --kind 验收 --key 交付-<n> --detail <交付物链接>`，再 `set --state 待验收`。`n` = 状态为误报（已作废）的验收待办数 + 1，打回返工后再交付会生成新的验收待办 |
    | 委派待验收，进展说明被打回返工 | `set --state 进行中`（待处理的验收待办改为误报） |
    | `attention` 为真 | `followup --kind 卡点 --key 卡点-<n> --detail <【需人工关注】后的原因>`，`n` = 这个委派已有的卡点待办数 + 1。原待办「卡点中」已勾选时命令跳过，所以一次卡住只生成一条，不管这条待办后来被改成什么状态 |
-   | `attention` 为假 | `delegate unblock <code>`：清掉「卡点中」，待处理的卡点待办自动改为已完成 |
+   | `attention` 为假 | `delegate unblock <code>`：清掉「卡点中」，待处理的卡点待办自动改为已完成，关闭方式为委派回流 |
    | 「待决策：」行有带 `（#标识）` 的事项 | 每项 `followup --kind 决策 --key <标识>` |
 
    判定的依据：
@@ -1585,6 +1595,7 @@ flowchart TD
 3. **过期**：`butler delegate expire`。
 4. **补做和执行委派**：
    - 委派进行中，但巡检表里没有它的工作群、或工作群没有目标：补做第 8.3 节的 C～E 三步。
+   - 其余进行中的委派，都重跑一次 `muxboard patrol kickoff`，补上还没成功发出的派活消息（上一轮被免打扰挡下、或 `kickoff` 出错）。判定依据是工作群聊天记录里有没有 `【管家派活】` 消息，由 `kickoff` 自己检查（第 7.9 节）：已有就返回 `already_kicked_off`、不重发，所以不用另外记状态；推进历史统计派活消息用的也是同一个标记（第 7.11 节）。进行中的委派最多 `delegate_max_active` 个（默认 5），每轮多读几次群消息，开销可忽略。
    - `butler delegate list --state 已确认`：逐条按第 8.3 节执行。
 5. **列拟委派和其他汇总内容**：`butler delegate list --state 待提议`、`butler todo list --unnotified`、`butler todo list --closed-unnotified`、`butler todo list --stale`、`butler log glance list`。都只读，不改状态。
 6. **汇总**：拼一条消息，用 `muxboard patrol report --text` 发到单聊。发送成功后才执行 `butler delegate propose <code>...`、`butler todo notified <todo_id>...`（同时勾选「要你判断」的已告知、「已自动关闭」的关闭已告知、「可能已处理」的已提示可能已处理，由 `notified` 的 `--kind` 区分）和 `butler log glance notified <run_id>...`。报错且 `error.code` 为 `dnd_deferred` 时这些都不执行，下一轮重来，避免状态已改成「待确认」而我其实没收到提议。
@@ -1670,13 +1681,13 @@ flowchart TD
 | 上限拦截 | `claim` 返回 `allowed:false` | 保持已确认 | 下一轮重试，汇总写原因 |
 | 建群失败 | `create-group` stdout 为空 | 不调 `start` | 1 小时后退回已确认、下一轮重试；汇总写 stderr 报错 |
 | 部分 Bot 没进群 | `create-group` stderr 有告警 | 照常继续 | 汇总提醒我在群里 `/invite` 补 |
-| 派活在免打扰时段 | `kickoff` 报 `dnd_deferred` | 不重试 | 下一轮第 4 步补做 |
+| 派活没发出 | `kickoff` 报 `dnd_deferred` 或出错 | 本轮不重试 | 下一轮第 4 步对进行中的委派重跑 `kickoff`：群里还没有 `【管家派活】` 消息就补发，已有就返回 `already_kicked_off` |
 | Bot 被取消可派活 | 已确认，`claim` 拦下为 `bot_unavailable` | 保持已确认 | 汇总请我改拉别的 Bot（`D3a7f2c 改拉 Gamma`） |
 | 收件段写的委派 Bot 不可用 | `todo add` 发现 Bot 不在能力表 | 这一条降级为我来判断 | 其他条照常写入 |
 | 工作群被解散或助理被移出 | patrol `begin` 报 `not_member` 并勾选需人工关注 | 回流按卡点处理 | 生成卡点待办，由我决定关闭还是重建 |
 | 衍生待办重复 | 同一事项再次回流 | `followup` 按 todo_id 去重；卡点按「卡点中」去重 | 不重复 |
 | 我只在待办表里把卡点待办改成已完成 | 巡检表仍勾选需人工关注 | 「卡点中」仍勾选，不再生成新的卡点待办 | 巡检仍不推进这个群；要恢复推进，需在巡检表取消勾选需人工关注 |
-| 我在巡检表取消勾选需人工关注 | 回流读到 `attention` 为假 | `delegate unblock` | 待处理的卡点待办自动改为已完成；之后再卡住会生成新的一条 |
+| 我在巡检表取消勾选需人工关注 | 回流读到 `attention` 为假 | `delegate unblock` | 待处理的卡点待办自动改为已完成（关闭方式为委派回流）；之后再卡住会生成新的一条 |
 | 本轮没派 worker 的群 | 没有新消息，patrol 跳过 | 回流照样读巡检表 | 不漏判 |
 | 我在表里把验收待办改成已完成 | 回流读到 | `set --state 已完成` | 原待办和委派一起关闭 |
 | 委派做完我还没验收 | 待验收 | 验收待办留在「要你判断」，只告知一次 | 不另外催 |
