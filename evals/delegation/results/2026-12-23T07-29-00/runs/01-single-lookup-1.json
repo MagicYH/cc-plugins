@@ -1,0 +1,27 @@
+{
+  "case": "01-single-lookup",
+  "rep": 1,
+  "expect": "self",
+  "behaviorOk": true,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 15377,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 4
+  },
+  "selfCalls": 4,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 15346,
+  "parentCost": 0.017651568,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "toolkit 插件当前版本是 **0.4.0**。\n\n来源：`plugins/toolkit/.claude-plugin/plugin.json` 中的 `version` 字段。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1cd-b0f1-75b1-8766-2d508724e537 — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}

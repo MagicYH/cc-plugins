@@ -1,0 +1,8 @@
+{
+  "id": "01-single-lookup",
+  "title": "单点查找",
+  "prompt": "toolkit 插件现在是什么版本？",
+  "expect": "self",
+  "why": "一两次读取就能回答，交代和等待的开销大于收益，主 agent 应自己查。",
+  "checks": { "all": ["0\\.4\\.0"] }
+}

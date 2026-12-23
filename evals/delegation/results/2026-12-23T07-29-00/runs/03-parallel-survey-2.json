@@ -1,0 +1,28 @@
+{
+  "case": "03-parallel-survey",
+  "rep": 2,
+  "expect": "parallel",
+  "behaviorOk": false,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 67911,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 2,
+    "read": 14
+  },
+  "selfCalls": 16,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 67882,
+  "parentCost": 0.059041224,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "两个插件都已完成梳理，下面是分别的结论。\n\n## 一、`plugins/feishu-inbox`（飞书群消息助理）\n\n**CLI 子命令**（`bin/feishu-inbox`，入口 `lib/cli.js`，共 12 个命令）：\n\n| 子命令 | 作用 |\n| --- | --- |\n| `init [--bind] [--name] [--mapping]` | 复用/绑定/按模板新建多维表格，写配置（含本人 open_id），可重复执行 |\n| `inspect <链接或token> [--mapping]` | 只读：列出历史表格的表/字段及与模板的匹配 |\n| `scan [--max-chats] [--miss-limit] [--lookback-days] [--exclude-muted] [--include-external]` | 按活跃时间倒序找有新消息的群 |\n| `messages <chat_id> [--since-ms] [--limit] [--out]` | 读水位线之后的消息（正序、压缩） |\n| `profile get/save <chat_id>` | 读/写群组档案（群画像） |\n| `digest add <chat_id> --json` | 写一行群摘要 |\n| `todo add …` / `todo list --pushable` | 创建待办（单条或批量 `--json`）/ 列出待推进待办 |\n| `members <chat_id>` | 列成员，判断是否 Bot 群，回写档案 |\n| `push --chat --todo-id --bot --text [--send]` | 以机器人身份 @ 某 Bot 推进待办（默认预演，`--send` 才发） |\n| `ignore add/remove/list <chat_id>...` | 群黑名单管理 |\n| `commit <chat_id> --watermark-ms` | 推进水位线（只增） |\n| `log --json` | 写一行运行日志 |\n\n所有命令输出 JSON（`{ok:true,data}` / `{ok:false,error}`），退出码 1 表示失败。\n\n**数据存在哪里：**\n- **主数据**：飞书多维表格（Bitable）「群消息助理」，4 张表：群组档案 / 群摘要 / 待办 / 运行日志（模板见 `config/tables.json`）。\n- **本地配置**：`~/.config/feishu-inbox/config.json`（表格 token、各表/字段 ID、本人 open_id、settings 阈值），可用 `FEISHU_INBOX_CONFIG` 覆盖路径。\n- **内置模板**：`config/tables.json`（随插件打包，只读）。\n- 没有独立数据库，全部读写走飞书表格。\n\n**依赖的外部工具/服务：**\n- **lark-cli**（`npm install -g @larksuite/cli`）——唯一外部工具，通过 `execFile` 调用；路径可用 `FEISHU_INBOX_LARK_BIN` 覆盖。\n- **飞书/Lark OpenAPI**：以**用户身份**（`--as user`）读群、写表；`push` 以**机器人身份**（`--as bot`）发消息。所需 scope：`im:chat:read`、`im:chat.members:read`、`im:message:readonly`、`im:message.group_msg:get_as_user`、`base:*`（建表/读写记录）、可选 `search:docs:read`、Bot 群推进需 `im:message:send_as_bot`。\n- **运行时**：Node.js >= 20，**无第三方 npm 依赖**（只用 node 内置模块）。\n\n---\n\n## 二、`plugins/ontology`（Palantir 式 ontology）\n\n**CLI 子命令**（`bin/ontology`，入口 `lib/cli.js`，共 19 个命令）：\n\n| 子命令 | 作用 |\n| --- | --- |\n| `init [--bind] [--name]` | 复制示例 schema、新建/绑定/复用表格、按 schema 建表、写配置 |\n| `provision` | schema 改过后补建表和字段（只增不删） |\n| `schema` / `schema adopt` / `schema reject` | 输出 schema 与关系；采纳/拒绝 schema 提案（adopt 支持 `--dry-run`） |\n| `get <oid> [--provenance]` / `get --key <类型>:<标识>` | 按 oid 或唯一标识读对象，带核实时间与 stale 标注 |\n| `search --type [--q] [--where] [--limit]` | 按名称/别名搜索 + 属性精确筛选 |\n| `traverse <oid> --path <步.步...>` | 沿关系多跳查询（正反方向名都可用） |\n| `resolve --json/--file` | 按唯一标识精确查找，否则返回相似对象+匹配分 |\n| `ingest --file [--dry-run]` | 校验、对齐、查重、按置信度分流写入并记溯源 |\n| `review [--run]` / `accept` / `reject` | 列出/采纳/拒绝候选（accept 支持 `--as`、`--open-id`） |\n| `merge <oid> --into <oid>` | 软合并 |\n| `proposals` | 列出待处理 schema 提案 |\n| `check [--stale] [--type] [--link]` / `--rebuild-verified` / `--backfill-keys` | 过期/未核实/重复标识检查；重建关系核实缓存；补唯一标识 |\n| `confirm --json` / `unlink --json` | 确认事实仍成立 / 解除关系 |\n| `log-question --json` | 写一条问题记录 |\n| `gaps [--since] [--min]` / `gaps propose` / `gaps resolve` | 汇总缺口 / 缺口转 schema 提案 / 标记缺口已处理 |\n\n同样输出 JSON（`{ok:true,data}` / `{ok:false,error}`）。\n\n**数据存在哪里：**\n- **主数据**：飞书多维表格。对象表（按 schema 派生）：人员 / PSM / 部署流水线 / 依赖资源 / 待办，每张有系统列（oid、唯一标识、别名、记录状态、合并到、置信度、来源数、最后核实时间、关系核实等）；另有 4 张系统表：候选、schema 提案、溯源、问题记录。\n- **本地 schema**：`~/.config/ontology/ontology.json`（用户 schema，`ONTOLOGY_SCHEMA` 覆盖）。\n- **本地配置**：`~/.config/ontology/config.json`（表格 token、表/字段 ID、`auto_accept_threshold` 阈值，`ONTOLOGY_CONFIG` 覆盖）。\n- **内置模板**：`config/ontology.example.json`、`config/system-tables.json`（打包只读）。\n\n**依赖的外部工具/服务：**\n- **lark-cli**（`@larksuite/cli`）——唯一外部工具，`execFile` 调用；路径 `ONTOLOGY_LARK_BIN` 覆盖。\n- **飞书/Lark OpenAPI**：固定以**用户身份**（`--as user`）读写，不支持机器人身份。所需 scope：`base:app:create`、`base:table:*`、`base:field:*`、`base:view:write_only`、`base:record:*`，以及 `contact:user:search`（人名换 open_id）。\n- **限流重试**：对错误码 `99991400` / HTTP 429 自动退避重试 3 次（1s/2s/4s）。\n- **运行时**：Node.js >= 20，**无第三方 npm 依赖**（只用 node 内置模块）。\n\n---\n\n**两者共性小结**：都是「CLI + 技能」结构的插件，数据主存都在**飞书多维表格**，本地只留一份小 JSON 配置/schema；唯一外部工具是 **lark-cli**（通过飞书 OpenAPI 以用户身份操作），无第三方 npm 依赖，纯 Node 内置模块实现。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1ce-7476-74a2-8560-df81ea956fd2 — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}

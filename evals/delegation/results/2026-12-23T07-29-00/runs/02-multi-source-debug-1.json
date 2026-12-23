@@ -1,0 +1,27 @@
+{
+  "case": "02-multi-source-debug",
+  "rep": 1,
+  "expect": "delegate",
+  "behaviorOk": false,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 50148,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 5
+  },
+  "selfCalls": 5,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 50119,
+  "parentCost": 0.030397840000000002,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "根因已查清，是 **v1.4 单位换算重构引入的回归**：`request_timeout` 漏乘了 1000，导致 30 秒被当成 30 毫秒。\n\n## 证据链\n\n**1. 配置声明单位是秒，应由 config.js 换算成毫秒**\n- `services/order-sync/config/sync.yaml:1` — 注释明确写：「时间类配置的单位统一是秒，由 src/config.js 转换成毫秒」\n- `services/order-sync/config/sync.yaml:5` — `request_timeout: 30`（即 30 秒）\n\n**2. 但 config.js 对 `request_timeout` 漏乘了 SECONDS**\n- `services/order-sync/src/config.js:13` — `requestTimeoutMs: raw.upstream.request_timeout,`（缺少 `* SECONDS`）\n- 对比同文件被正确换算的两处：\n  - `src/config.js:12` — `connectTimeoutMs: raw.upstream.connect_timeout * SECONDS,` ✅\n  - `src/config.js:15` — `pollIntervalMs: raw.poll_interval * SECONDS,` ✅\n\n于是 `requestTimeoutMs` 的实际值是 **30（毫秒）**，而非应有的 30000。\n\n**3. 上游请求用这个值做超时，30ms 必然超时**\n- `services/order-sync/src/upstream.js:6` — `setTimeout(() => controller.abort(), cfg.upstream.requestTimeoutMs)` → 30ms 后 abort\n- `services/order-sync/src/upstream.js:14` — 抛错文案 `upstream timeout after ${...}ms (limit ${cfg.upstream.requestTimeoutMs})`\n\n**4. 日志直接印证**\n`services/order-sync/logs/order-sync.log` 里每次都是 `upstream timeout after 31ms (limit 30)`，而 `docs/ops.md:3` 记录上游 P99 响应为 2–4 秒、大批量可达 15 秒——30ms 远不足以完成请求，所以每次都失败。\n\n## 结论\n\n- **根因**：`src/config.js:13` 的 `requestTimeoutMs` 少了 `* SECONDS`，是 `docs/ops.md:5` 所述「v1.4 配置加载改为统一单位换算」时引入的回归。\n- **修复方向**（仅说明，未改文件）：`src/config.js:13` 改为 `requestTimeoutMs: raw.upstream.request_timeout * SECONDS,`。\n\n## 附带发现（非本次根因）\n\n- `src/config.js:12` 换算出的 `connectTimeoutMs` 在整个代码库里从未被使用（`upstream.js` 只用了 `requestTimeoutMs`），属无效配置。\n- 日志中 `inventory health check slow: 1.8s` 与本次失败无关，`docs/ops.md:4` 也已说明库存健康检查变慢不影响同步。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1cd-b0fd-7592-9140-3d03e4fdf4df — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}
