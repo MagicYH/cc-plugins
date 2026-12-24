@@ -391,11 +391,11 @@ flowchart TD
 | 截止时间 | `due` | datetime | 原文有明确日期才填 |
 | 处理位置 | `place` | 单选 | `源群` / `影子群`，和办事群ID 一起写 |
 | 办事群ID | `work_chat_id` | text | 选定办事群后立刻写入，此前为空 |
-| 派发次数 / 派发时间 | `dispatch_count` / `dispatched_at` | number / datetime | 有新进展时次数清零。因我的决定、对账、重开进入 `进行中` 时，次数清零、时间清空 |
+| 派发次数 / 派发时间 | `dispatch_count` / `dispatched_at` | number / datetime | 有新进展时次数清零。因我的决定、对账、重开进入 `进行中` 时，派发和复查次数都清零、派发时间清空 |
 | 进展 | `progress` | text | 追加式，每条带时间 |
 | 我的决定 | `decision` | text | 我对「待决定」给出的结论 |
 | 我的待办编号 | `mine_id` | text | 当前（最近一次）转我对应的 M 编号 |
-| 复查时间 / 复查次数 | `review_at` / `review_count` | datetime / number | `等别人` 时使用。收到材料，或从 `等我处理` 进入时，次数清零 |
+| 复查时间 / 复查次数 | `review_at` / `review_count` | datetime / number | `等别人` 时使用。收到材料、从 `等我处理` 进入、我给出决定、重开时，次数清零 |
 | 结果 / 关闭依据 | `result` / `close_evidence` | text | 关闭依据是消息 ID 或「我说的」 |
 | 结束汇报时间 | `closed_reported_at` | datetime | 结束后为空表示还没告诉我；重开时清空 |
 | 创建时间 / 更新时间 | `created_at` / `updated_at` | datetime | |
@@ -418,7 +418,7 @@ flowchart TD
 | 截止时间 | `due` | datetime | |
 | 处理结果 / 关闭依据 | `result` / `close_evidence` | text | 待决定的结论也写在处理结果里 |
 | 汇报时间 | `reported_at` | datetime | 空表示还没告诉我有这件事 |
-| 结束汇报时间 | `closed_reported_at` | datetime | 没有管家待办，或 M 结束后管家待办仍在继续时使用；管家待办也结束的，由它那边报 |
+| 结束汇报时间 | `closed_reported_at` | datetime | 没有管家待办，或 M 结束后管家待办仍在继续时使用；管家待办也结束的，由它那边报，M 结束时就同时写上，避免以后重开时把旧 M 再报一次 |
 | 创建时间 / 更新时间 | `created_at` / `updated_at` | datetime | |
 
 **运行日志**
@@ -439,7 +439,7 @@ flowchart TD
 | `state.json` | `asked`：编号 → 最近一次追问我的日期。`error_reported`：「群 ID + 错误码」→ 最近一次通知的日期，没有群的错误只用错误码。只用来控制每天只问一次、只报一次，丢了最多多说一遍 |
 | `trigger-token` | 触发接口 token，权限 0600，不进表格、不进日志 |
 | `pending-shadow.json` | 影子群已建好、还没写进表格的记录：`key`（源群 ID；没有源群时用待办编号）、`shadow_chat_id`（不确定是否建成时为空）、`name`、`purpose`、`chat_id`（可空）、`created_at`。写进表格后删除 |
-| `write.lock`、`shadow-B-9D4K.lock` | 表格写锁；建影子群的锁，按上面的 `key` 分开 |
+| `write.lock`、`backstage.lock`、`shadow-B-9D4K.lock` | 写锁，管表格、`config.json` 和 `state.json`；建后台群的锁；建影子群的锁，按上面的 `key` 分开 |
 
 `config.json` 示例（字段 ID 映射由 `init` 生成，此处略去）：
 
@@ -476,7 +476,7 @@ flowchart TD
 - 入口 `plugins/butler/bin/butler`，实现放在 `plugins/butler/lib/commands/`，每个命令一个文件，子命令放在同名文件里。
 - 输出 JSON。成功 `{"ok": true, "data": …}`；失败 `{"ok": false, "error": …}`，退出码 1。
 - 复杂参数用 `--json @文件`，避免命令行转义出错。
-- 扫描、单聊、各办事群会并行写表，所以每个写表命令都持有写锁。涉及两张待办表的（`mine add / update / reopen`、`todo update`、`reconcile`）从读到写完全程持有。
+- 扫描、单聊、各办事群会并行写表，所以每个写表命令都持有写锁。涉及两张待办表的（`mine add / update / reopen`、`todo update`、`reconcile`）从读到写完全程持有。飞书的写入稍后才读得到，所以写完要先读到新值再放锁，否则下一个命令查重会漏；最多等 10 秒，等不到仍按成功返回，只在标准错误里提示。
 - 命令从环境变量 `BOTMUX_CHAT_ID` 知道自己在哪个群。办事群会话只能改「办事群ID」是自己的管家待办，否则返回 `not_work_chat`；唯一的例外是 `dispatch --here`，它也接受「办事群ID」为空的待办。单聊和后台群不受限。这样改派之后，旧群即使没停手也改不了表。
 
 失败示例（所有命令同一格式）：
@@ -504,6 +504,7 @@ flowchart TD
 | `shadow_unknown` / `shadow_left` | 不知道影子群是否建成 / 影子群还在但管家不在里面 |
 | `shadow_not_private` / `shadow_owner_left` | 影子群里多了别人或别的 Bot / 我不在影子群里 |
 | `lark_error` | 其他飞书错误，附原文 |
+| `internal` | 程序自身的缺陷，不是用法问题 |
 
 命令一览：
 
@@ -528,9 +529,9 @@ flowchart TD
 | --- | --- |
 | `--app-id cli_a8f2e61b3c9d4007` | 首次必填 |
 | `--create` | 新建表格。本机已有配置时不新建，返回 `reused` |
-| `--bind https://acme.feishu.cn/base/BascnQ3nLx8yVtK2` | 绑定本插件建的表。没有类型冲突就补齐缺的表和列、写配置，补了什么列在 `added`；有冲突时什么都不改，列在 `conflicts`，请我改列后重试 |
-| `--backstage` | 准备管家后台群并写进配置。群名固定为 `[管家后台]`，先以 Bot 身份按群名找，找到就复用，没有才建 |
-| 不带以上参数 | 只自检 |
+| `--bind https://acme.feishu.cn/base/BascnQ3nLx8yVtK2` | 绑定本插件建的表，不是就返回 `invalid_args`，什么都不改。没有类型冲突就补齐缺的表和列、写配置，补了什么列在 `added`；有冲突时什么都不改，列在 `conflicts`，请我改列后重试 |
+| `--backstage` | 准备管家后台群并写进配置。群名固定为 `[管家后台]`，配置里已有的群还能用就直接返回，管家不在里面时返回 `shadow_left`。否则以 Bot 身份按群名找，只有我和管家的就复用，多了别人时返回 `shadow_not_private`，没有才建 |
+| 不带以上参数 | 只自检。没有配置或配置不完整时返回 `not_initialized` |
 
 以我的身份建表，我是所有者。然后由我在表格「添加文档应用」里加上管家应用，自检时用 Bot 身份试写一行再删掉。`action` 取值 `created` / `bound` / `conflict` / `reused` / `checked`：
 
@@ -573,7 +574,11 @@ flowchart TD
 }
 ```
 
-**`butler messages oc_5ad11d72b830411d72b836c20 --out /tmp/butler/oc_5ad11d72.json`**：读水位线之后的消息。办事时查上下文用 `--around om_dc13264520392913993dd051dba21dcf`，改为读这条前后各 20 条，不影响水位线；管家在源群时这种读取用 `--as bot`，避免有同事参与的回合拿不到我的授权。
+**`butler messages oc_5ad11d72b830411d72b836c20 --out /tmp/butler/oc_5ad11d72.json`**：读水位线之后的消息。办事时查上下文用 `--around om_dc13264520392913993dd051dba21dcf`，改为读这条前后各 20 条，不影响水位线，输出文件里没有 `cursor`，不能拿去 `commit`；管家在源群时这种读取用 `--as bot`，避免有同事参与的回合拿不到我的授权。
+
+- 每次最多约 200 条，同一秒的总是读完，所以可能略超。
+- 最近 5 秒的消息留到下一轮：同一时刻可能还有没到的消息，读了就会被水位线越过。
+- 这两种情况 `has_more` 都为 true。群里一直有人说话时它会一直为 true，所以一轮只读一次，提交后留给下一轮。
 
 标准输出只给统计，避免撑大上下文。`substantive_count` 是去掉系统消息、表情、撤回之后的条数：
 
@@ -593,15 +598,18 @@ flowchart TD
 
 | 字段 | 类型 | 必有 | 含义 |
 | --- | --- | --- | --- |
+| `chat_id` | string | 是 | 哪个群的，`commit` 会核对 |
 | `summary` | string | 是 | 旧摘要，没有时为空串 |
-| `cursor` | object | 是 | 本次读到哪，交给 `commit` 用：`watermark_ms`、`has_more` |
+| `cursor` | object | 否 | 带 `--around` 时没有。本次读到哪，交给 `commit` 用：`watermark_ms`、`has_more` |
 | `messages[].id` / `time` / `text` | string | 是 | 消息 ID、北京时间、正文 |
 | `messages[].sender` / `sender_type` | string | 是 | 名字；`user` 或 `app` |
 | `messages[].from_me` / `mentions_me` / `mentions_butler` | boolean | 否 | 为真才出现 |
 | `messages[].reply_to` | string | 否 | 引用回复的消息 |
+| `messages[].link` | string | 否 | 直达链接，拼不出来时没有 |
 
 ```json
 {
+  "chat_id": "oc_5ad11d72b830411d72b836c20",
   "summary": "## 群用途与参与者\n支付重构项目协调群……",
   "cursor": {"watermark_ms": 1798078142000, "has_more": false},
   "messages": [
@@ -611,13 +619,14 @@ flowchart TD
       "sender": "李强",
       "sender_type": "user",
       "text": "@我 昨天退款失败的 30 笔是什么原因？",
-      "mentions_me": true
+      "mentions_me": true,
+      "link": "https://applink.feishu.cn/client/chat/open?openChatId=oc_5ad11d72b830411d72b836c20&position=318"
     }
   ]
 }
 ```
 
-**`butler commit oc_5ad11d72b830411d72b836c20 --read /tmp/butler/oc_5ad11d72.json [--summary @/tmp/butler/summary.md]`**：水位线直接取自 `messages` 的输出文件，不经模型转抄。摘要、水位线、「待续读」在同一行、同一次请求里写，不会只成功一半。`has_more` 为 true 时保留「待续读」。水位线只进不退。
+**`butler commit oc_5ad11d72b830411d72b836c20 --read /tmp/butler/oc_5ad11d72.json [--summary @/tmp/butler/summary.md]`**：水位线直接取自 `messages` 的输出文件，不经模型转抄。摘要、水位线、「待续读」在同一行、同一次请求里写，不会只成功一半。`has_more` 为 true 时保留「待续读」。水位线只进不退：读取文件比表里的旧时，摘要也一起不写，返回表里现有的水位线，`summary_updated` 为 false。
 
 ```json
 {
@@ -642,10 +651,10 @@ flowchart TD
 | `source` | 必填 | 必填 | 来源类型 |
 | `title` | 必填 | 必填 | |
 | `detail` | 选填 | 必填，我的原话 | |
-| `chat_id` / `message_id` / `evidence` / `owner_basis` | 必填 | 不填 | |
+| `chat_id` / `message_id` / `evidence` / `owner_basis` | 必填 | 不填 | 命令会核对消息存在、并且在这个群里，不对就返回 `invalid_args`；网络等原因查不到结论时放行。`mine add` 也一样 |
 | `proposer` | 选填 | 不填 | |
 | `due` | 选填 | 选填 | 格式 `YYYY-MM-DD` |
-| `merge_into` | 选填 | 选填 | 并入已有编号，只追加来源消息和进展 |
+| `merge_into` | 选填 | 选填 | 并入已有编号，只追加来源消息和进展。已结束的不能并入，返回 `invalid_transition`，整批都不写 |
 | `new_reason` | 选填 | 选填 | 确认是另一件事时填写，跳过相似提示 |
 
 ```json
@@ -667,7 +676,7 @@ flowchart TD
 ]
 ```
 
-返回逐项结果。`result` 是 `created`、`merged` 或 `similar`；`similar` 表示没写入，`id` 为 null，要模型看过 `existing` 再决定（第 8.7 节）：
+返回逐项结果。`result` 是 `created`、`merged` 或 `similar`；`similar` 表示没写入，`id` 为 null，要模型看过 `existing` 再决定（第 8.7 节）。整批先校验再写，有一项不合法就一条都不写：
 
 ```json
 {
@@ -724,11 +733,11 @@ flowchart TD
 | `--progress` | 追加进展，同时把派发次数清零 |
 | `--review-at` | 改为 `等别人` 时必填。复查次数已满时返回 `review_limit`，应转我 |
 | `--result` | 改为 `已完成` 时必填 |
-| `--evidence-message` | 依据的消息 ID。带着它从 `等别人` 改为 `待派发`，表示收到材料，复查次数清零 |
+| `--evidence-message` | 依据的消息 ID，必须存在并且在源群里，否则返回 `invalid_args`；`mine update` 也一样。带着它从 `等别人` 改为 `待派发`，表示收到材料，复查次数清零 |
 | `--by-me` | 结束是我亲口说的。关闭依据记「我说的」，同时写结束汇报时间，不再报给我 |
-| `--reason` | 重开（改回 `进行中`）时必填 |
+| `--reason` | 重开（改回 `进行中`）时必填。旧结果挪进进展，结果、关闭依据、结束汇报时间清空，派发和复查次数清零。还有未结束的 M 时返回 `invalid_transition` |
 
-改为 `已完成` 或 `已取消` 时，如果有未结束的 M，一并结束它，不看「办完后」。`closed_mine` 是被一并结束的 M：
+改为 `已完成` 或 `已取消` 时，如果有未结束的 M，一并结束它，同时写上它的结束汇报时间，不看「办完后」。`closed_mine` 是被一并结束的 M：
 
 ```json
 {
@@ -779,18 +788,18 @@ flowchart TD
 }
 ```
 
-`result` 另有两种：`existed` 表示同一条管家待办已有未结束的 M，直接返回那条，所以重跑安全；`similar` 表示没写入，`id` 为 null，`existing` 的形状同 `todo add`。
+`result` 另有三种：`merged` 表示已并入 `merge_into` 指定的那条；`existed` 表示同一条管家待办已有未结束的 M，直接返回那条，所以重跑安全；`similar` 表示没写入，`id` 为 null，`existing` 的形状同 `todo add`。
 
 其余命令：
 
 | 命令 | 作用 |
 | --- | --- |
 | `butler mine list [--open] [--chat-id oc_5ad11d72b830411d72b836c20]` | 返回 `items[]`，字段同第 7.1 节 |
-| `butler mine update M-4T9X --status 已完成 [--decision "选 A"] [--result 文本] [--evidence-message om_7a31c0de] [--by-me]` | 结束一条，同时按第 8.8 节处理管家待办。`待决定` 完成时必须带 `--decision` |
+| `butler mine update M-4T9X --status 已完成 [--decision "选 A"] [--result 文本] [--evidence-message om_7a31c0de] [--by-me]` | 结束一条，同时按第 8.8 节处理管家待办。`待决定` 完成时必须带 `--decision`，管家待办恢复 `进行中`，派发和复查次数清零。我在表格里直接关掉的 M，管家待办还没跟上或缺结论时，也用它补上 |
 | `butler mine update M-4T9X --status 已取消 --reason 文本 [--evidence-message om_7a31c0de] [--by-me]` | 取消，管家待办一起取消 |
-| `butler mine reopen M-4T9X --reason 文本` | 重开。没有管家待办的直接改回 `待处理`；有的话管家待办先恢复 `进行中`，再新建一条内容相同的 M。管家待办已有另一条未结束的 M 时返回 `invalid_transition` |
+| `butler mine reopen M-4T9X --reason 文本` | 重开。没有管家待办的直接改回 `待处理`，清空结果、关闭依据和结束汇报时间；有的话管家待办先恢复 `进行中`，再新建一条内容相同的 M。管家待办已有另一条未结束的 M 时返回 `invalid_transition` |
 
-`--by-me` 表示是我亲口说的，不用再报给我：管家待办因此结束时，写它的「结束汇报时间」；管家待办继续办或没有管家待办时，写 M 自己的。
+`--by-me` 表示是我亲口说的，不用再报给我：管家待办因此结束时，写它的「结束汇报时间」；管家待办继续办或没有管家待办时，写 M 自己的。只要管家待办也结束了，不管带不带这个参数，M 自己的「结束汇报时间」都会写上，由管家待办那边报。
 
 `update` 和 `reopen` 返回同样的字段。`reopened_from` 只在新建了 M 时有值：
 
@@ -982,8 +991,8 @@ flowchart TD
 | --- | --- |
 | `new[]` | 待处理且「汇报时间」为空的 M |
 | `closed[]` | 「结束汇报时间」为空的已结束事项。M 和它的管家待办都结束了，只列管家待办，避免同一件事报两次；M 已结束但管家待办还在继续的，列 M |
-| `ask[]` | 要问我的：我在表格里关了「待决定」却没写结论的 M；直接派的任务有几个相近的群、还没选定的 B。同一条每天最多一次 |
-| `errors[]` | 当天运行日志里的错误，加上两项检查：超过 3 小时没有新的扫描（`scan_overdue`），最近一次扫描开始超过 1 小时仍没有结束时间（`scan_unfinished`）。同一个群的同一种错误每天最多一次 |
+| `ask[]` | 要问我的：我在表格里关了「待决定」却没写结论的 M；直接派的任务有几个相近的群、还没选定的 B。每项是 `id`、`title`、`message`，`message` 是要问的话。同一条每天最多一次 |
+| `errors[]` | 近 24 小时运行日志里的错误，加上两项检查：超过 3 小时没有新的扫描（`scan_overdue`，只算 9 点到 20 点，否则每天早上都会误报），最近一次扫描开始超过 1 小时仍没有结束时间（`scan_unfinished`）。同一个群的同一种错误每天最多一次 |
 
 ```json
 {
@@ -998,7 +1007,13 @@ flowchart TD
         "close_evidence": "om_7a31c0de"
       }
     ],
-    "ask": [],
+    "ask": [
+      {
+        "id": "M-9C3D",
+        "title": "幂等用唯一索引还是 Redis 锁",
+        "message": "你在表格里关了这条待决定，但没写结论，结论是什么？"
+      }
+    ],
     "errors": [
       {
         "key": "oc_5ad11d72b830411d72b836c20:shadow_left",
@@ -1011,7 +1026,7 @@ flowchart TD
 
 没有配置时，`report list` 只返回一条 `not_initialized` 错误，当天已提醒过则为空；`report done` 照样把日期记进 `state.json`。这两个命令不依赖 `config.json`。
 
-**`butler report done --new M-4T9X --closed M-2F8H --ask B-9D4K --errors oc_5ad11d72b830411d72b836c20:shadow_left`**：通知发送成功后执行，各参数可省略，多个用逗号分隔。前两个写表里的汇报时间，后两个把日期记进 `state.json`。返回各类写了几条：`{"ok": true, "data": {"new": 1, "closed": 1, "ask": 1, "errors": 1}}`。
+**`butler report done --new M-4T9X --closed M-2F8H --ask B-9D4K --errors oc_5ad11d72b830411d72b836c20:shadow_left`**：通知发送成功后执行，各参数可省略，多个用逗号分隔。前两个写表里的汇报时间，后两个把日期记进 `state.json`。已经标过的不重复写，通知后又被重开的不标；标记管家待办时，它名下已结束的 M 一起标上，不计入条数。返回各类写了几条：`{"ok": true, "data": {"new": 1, "closed": 1, "ask": 1, "errors": 1}}`。
 
 **`butler report push B-9D4K`**：办事群会话用。只用于我直接派的任务：办完了，或转我了，立刻以 Bot 身份发到我的单聊（`im +messages-send --as bot --user-id ou_7c1e2a90d4b86f35`），并写上汇报时间，巡检不再重复报。返回 `{"ok": true, "data": {"id": "B-9D4K", "message_id": "om_4be1f2a7"}}`。
 
@@ -1022,13 +1037,13 @@ flowchart TD
 ### 8.1 扫哪些群、读哪些消息
 
 1. **列群**：以我的身份执行 `im +chat-list --sort active_time`，翻完所有页。去掉忽略的群、管家后台群、影子群（影子群表里的全部，加上 `pending-shadow.json` 里的），以及外部群（`include_external` 为 false 时）。单聊本来就不在列表里。再以 Bot 身份列一次，取交集，刷新「管家在群」。
-2. **先处理欠着的群**：「待续读」的群排在最前。只处理第 1 步名单里的群，我已退出的不占名额。
-3. **再按活跃时间探测**：逐群查一条最新消息，和水位线比较。新群首次回看 `lookback_days` 天。连续 `miss_limit` 个群没有新消息就停。探测失败的群标为「待续读」，不算进连续计数。
+2. **先处理欠着的群**：「待续读」的群排在最前，水位线最旧的先来。同样要探测，没有新消息就清掉标记，不占名额。只处理第 1 步名单里的群，我已退出的不占名额。
+3. **再按活跃时间探测**：逐群查一条最新消息，和水位线比较。新群第一次被看到时，`scan` 就把水位线写成当时往前 `lookback_days` 天，之后不再重算；否则没处理成功的群回看起点会一轮轮往后移，漏掉中间的消息。连续 `miss_limit` 个群没有新消息就停。探测失败的群标为「待续读」，不算进连续计数。
 4. **排不上的群不丢**：选满 `max_chats` 个后继续按第 3 步的停止条件探测，但只把有新消息的群标为「待续读」，不返回。返回的群也先标上「待续读」，`commit` 读完才清除，所以中途失败的群下一轮自动优先。
 
 第 3 步停下之后的群没有探测过，本轮不知道它们有没有新消息。这依赖飞书的活跃排序基本可靠；水位线没动，以后排到前面时会补读。
 
-读消息沿用 feishu-inbox 的做法：通过 `lark-cli api GET` 调原始接口。`+chat-messages-list` 的时间是格式化文本，不适合做毫秒水位线。请求固定带 `only_thread_root_messages=true`，普通群和话题群都只取根消息，口径一致。原始接口没有直达链接，所以只在写待办时用 `im +messages-mget` 取一次，字段名是 `message_app_link`；取不到就用群链接。
+读消息沿用 feishu-inbox 的做法：通过 `lark-cli api GET` 调原始接口。`+chat-messages-list` 的时间是格式化文本，不适合做毫秒水位线。请求固定带 `only_thread_root_messages=true`，普通群和话题群都只取根消息，口径一致。直达链接也从原始接口取：返回里有 `message_app_link` 就用它，否则用 `message_position` 拼，都没有就用群链接。写待办时按消息 ID 用同一类接口取单条。不用 `im +messages-mget`，因为它会要求读单聊、读表情回复等额外权限。
 
 以下消息不产生待办：
 
@@ -1122,7 +1137,7 @@ flowchart TD
 ## 关键引用（最多 8 条：一句话 + 消息 ID）
 ```
 
-关键引用由模型写消息 ID，`commit` 统一换成直达链接，避免模型抄错长链接。
+关键引用由模型写消息 ID，`commit` 在后面补上直达链接，存成「消息ID 链接」，避免模型抄错长链接。旧摘要里的消息 ID 和链接都原样保留。只认本次读到的和旧摘要里已有的，其余 ID 不带链接；模型自己写的链接会被去掉或换掉。
 
 ### 8.7 去重
 
@@ -1136,7 +1151,7 @@ feishu-inbox 用「群 + 消息 + 标题」算 ID，同一件事换个说法就�
 
 没有引用、换一条消息又说同一件事，命令查不出来。subagent 会比对本群未结束的待办；跨群的重复由单聊巡检发现后并入一条、取消另一条。
 
-「查重 + 写入」整段放在 `write.lock` 里，因为后台群、单聊、各办事群是不同进程，不加锁会同时通过查重。锁文件记录进程号，持有者已退出时可接管。
+「查重 + 写入」整段放在 `write.lock` 里，因为后台群、单聊、各办事群是不同进程，不加锁会同时通过查重。锁文件记录进程号，持有者已退出时可接管；进程号没有可比性时（如进程命名空间不同），改看持有者的心跳，约 20 秒没有心跳才接管。锁只对看得到同一个 `~/.config/butler` 的会话有效，botmux 沙盒会把它隔开，所以管家 Bot 不能开沙盒。
 
 ### 8.8 状态流转
 
@@ -1321,7 +1336,11 @@ stateDiagram-v2
 | 4 | 管家应用被加为文档应用后，能否以 Bot 身份读写表格 | 表格改用我的身份，但有同事参与的回合写不了 |
 | 5 | `create-group` 建群后我是否在群里、免 @ 是否生效 | 在影子群执行 `/mention-mode never` |
 | 6 | 办事群会话能否以 Bot 身份给我的单聊发消息 | 直接派的任务也由巡检通知，最多晚 1 小时 |
-| 7 | `+messages-mget` 能否取到 `message_app_link`；在电脑和手机上点开能否定位到原消息 | 用群链接，加原文方便搜索 |
+| 7 | 读消息的原始接口是否返回 `message_position` 或 `message_app_link`（公开文档没列）；拼出的链接在电脑和手机上点开能否定位到原消息 | 用群链接，加原文方便搜索 |
+| 8 | 多维表格写完立即读，会不会读到旧值，多久后读得到。现在写完最多等 10 秒，读到新值才放锁 | 按实测调整等待时间；一直等不到时检查读回的值为什么和写入的不同 |
+| 9 | botmux 沙盒打开时，各会话看到的 `~/.config/butler` 是不是同一份，写锁能否互斥 | 不开沙盒 |
+| 10 | 消息里被 @ 的管家 ID，和 `bot/v3/info` 返回的 open_id 是否一致 | 认不出「@管家」，源群里管家已回应的事可能重复记，改用名字比对 |
+| 11 | 摘要里的网址写进多维表格再读回，是否还是原样文本 | 摘要里只存消息 ID，链接在展示时再补 |
 
 ### 13.2 需要你决定
 

@@ -14,6 +14,9 @@ description: 初始化数字人管家：授权以用户身份读群、新建或�
 必须同时满足，否则停下说明原因，不往下做：
 
 - 当前是**管家单聊**（环境变量 `BOTMUX_CHAT_TYPE` 为 `p2p`）。在群里就请用户到单聊说「初始化管家」。
+- **管家 Bot 没开 botmux 沙盒**。看会话卡片上有没有「沙盒」一行，看不到就问用户。开着就请他在 Dashboard 的「Bot 配置」里关掉，再新开会话（已有的会话不会变）。原因：
+  - 写锁和配置都是 `~/.config/butler` 里的文件。沙盒里的会话各看各的一份，锁管不住别的会话，同时写表会重复或互相覆盖。
+  - 白名单沙盒默认看不到这个目录，scratch 沙盒里写的配置会话结束就丢。
 - 当前是**用户本人刚发消息触发的回合**。定时任务触发的回合不做初始化：扫描会一直使用定时任务创建人的授权，必须由用户本人建。
 
 不要执行 `lark-cli profile use`、`lark-cli config init`，不改本机已有的 lark-cli 配置。
@@ -27,7 +30,11 @@ butler init
 ```
 
 - 成功（`action` 为 `checked`）：已经配置过。逐项看 `checks`，再核对第 2、5、6、7 步，只补缺的。
-- `not_initialized`，或 `invalid_args` 说缺 `--app-id`：没有配置过，从第 2 步做起。
+- `not_initialized`，看 `message`：
+  - 「找不到配置」：没有配置过，从第 2 步做起。
+  - 「配置 … 缺少」，缺的里面没有 `base_token`：上次建到一半。先做第 2 步，再跳过第 3 步，执行第 4 步的新建命令，它会接着补齐，返回 `reused`，不会再建一个。
+  - 「配置 … 缺少」，缺的里面有 `base_token`：不知道表格是哪个，从第 2 步做起。
+  - 「不是合法 JSON」：把原文告诉用户，由他修好文件，或删掉后重新绑定。
 - 其他错误：按文末「错误处理」。
 
 ### 2. 授权
@@ -42,10 +49,14 @@ botmux auth request --scope "$SCOPES" --json
 
 | 用途 | 权限 |
 | --- | --- |
-| 列群 | `im:chat:read` |
-| 群成员名 | `im:chat.members:read` |
-| 以用户身份读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user` |
-| 建表、补列 | 其余 `base:` 开头的。`base:table:delete` 只用来删新表格自带的空表 |
+| 列群、查群名、按群名搜群 | `im:chat:read` |
+| 读群成员，显示发送人名字 | `im:chat.members:read` |
+| 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user` |
+| 新建表格 | `base:app:create`、`base:table:update`、`base:table:delete`（只用来删新表格自带的空表） |
+| 建表 | `base:table:create`、`base:field:update`、`base:view:write_only`（lark-cli 建表命令要求，不另外调用） |
+| 查表和列、补列 | `base:table:read`、`base:field:read`、`base:field:create` |
+
+表里的记录由管家 Bot 读写，不需要用户的 `base:record` 权限；也不需要读单聊和表情回复的权限。
 
 - 授权卡片由 botmux 直接发给用户。告诉用户去卡片里点授权，不要转述链接；然后用返回的 `requestId` 执行 `botmux auth wait --request-id` 等结果。
 - `im:message.group_msg:get_as_user` 是敏感权限，可能要企业管理员审批。没批下来就停在这里，告诉用户缺哪个权限、要找管理员审批，批完再说「初始化管家」。
@@ -77,7 +88,7 @@ butler init --app-id "$BOTMUX_LARK_APP_ID" --bind https://acme.feishu.cn/base/Ba
 | `created` | 已新建，把 `url` 发给用户 |
 | `bound` | 已绑定。`added` 不为空时告诉用户补了哪些列 |
 | `reused` | 本机已有配置，没有新建，把 `url` 发给用户 |
-| `conflict` | 什么都没改。把 `conflicts` 里的列逐条告诉用户，请他改列类型，改完再执行同一条绑定命令 |
+| `conflict` | 什么都没改。把 `conflicts` 里的列逐条告诉用户，请他改列类型，改完再执行同一条命令 |
 
 ### 5. 加文档应用
 
@@ -138,6 +149,9 @@ botmux schedule add "40 9,10,11,12,13,14,15,16,17,18,19 * * *" "【管家巡检�
 | --- | --- |
 | `auth_required` | 看 `message` 判断：用户授权缺失就回第 2 步；Bot 凭证或 Bot 权限有问题，把原文告诉用户，请他在飞书开发者后台处理 |
 | `invalid_args` | 按 `message` 改参数后重试 |
+| `shadow_not_private` | 已有同名的 `[管家后台]` 群，但里面不是只有用户和管家。按 `message` 请用户移出多余成员或改名，再重试 |
+| `shadow_left` | 后台群还在，但管家不在里面。请用户把管家加回去，再重试 |
+| `shadow_unknown` | 不确定后台群建成没有。再执行一次 `butler init --backstage`，它会先按群名查找；不要手工建群 |
 | `lock_timeout` | 等一会儿重试一次，仍失败就告诉用户 |
 | `lark_error` | 把飞书的原文告诉用户，不要改用新建表格来绕过 |
 

@@ -21,7 +21,11 @@ function world({ seed = {}, chatId } = {}) {
   let writes = 0;
   const tables = memoryTables(seed, { onWrite: () => { if (++writes === crashAt) throw new Error('崩溃'); } });
   const env = tempEnv(undefined, chatId ? { BOTMUX_CHAT_ID: chatId } : {});
-  const lark = fakeLark(() => ({}));
+  // om_none 不存在，om_other 在别的群，其余都在 oc_pay
+  const lark = fakeLark((args) => {
+    const id = args[2]?.split('/').at(-1);
+    return args[0] === 'api' ? { items: id === 'om_none' ? [] : [{ message_id: id, chat_id: id === 'om_other' ? 'oc_other' : 'oc_pay' }] } : {};
+  });
   const run = async (...argv) => {
     const { code, out } = await runCli(['mine', ...argv], env, { lark, tables, now: () => NOW });
     assert.equal(code, out.ok ? 0 : 1);
@@ -103,6 +107,18 @@ test('扫描直接记给我的：新建、去重、并入', async () => {
   for (let i = 0; i < 2; i++) assert.deepEqual(await w.add({ ...FROM_CHAT, message_id: 'om_2', merge_into: created.id }), { ...created, result: 'merged' });
   assert.equal(w.mine[0].message_ids, 'om_1\nom_2');
   assert.equal((await w.add({ ...FROM_CHAT, title: '另一件', new_reason: '同一条消息的另一件' })).result, 'created');
+});
+
+test('来源和依据的消息不存在、不在源群：不写', async () => {
+  for (const id of ['om_none', 'om_other']) {
+    const w = world({ seed: waiting({ chat_id: 'oc_pay' }) });
+    const before = structuredClone([w.todos, w.mine]);
+    for (const out of [await w.add({ ...FROM_CHAT, message_id: id }), await w.run('update', 'M-4T9X', '--status', '已完成', '--evidence-message', id)]) {
+      assert.equal(out.code, 'invalid_args');
+      assert.match(out.message, new RegExp(id));
+    }
+    assert.deepEqual([w.todos, w.mine], before);
+  }
 });
 
 test('转我中途崩溃：留下对账表第 1 行的状态，重跑补完', async () => {

@@ -24,7 +24,7 @@ description: 管家扫描一轮：以用户身份找出有新消息的群，每�
 butler scan
 ```
 
-- 返回 `run_id`、`chats`、`deferred`、`errors`。`errors` 已由命令写进运行日志，后面不要重复写。
+- 返回 `run_id`、`chats`、`deferred`、`errors`。`deferred` 是有新消息但这一轮排不上的群数，下一轮优先处理。`errors` 已由命令写进运行日志，后面不要重复写。
 - `not_initialized`：直接结束。不建表，不提醒；单聊的巡检会通知用户去初始化。
 - `auth_required` 等整轮失败：命令已写好日志，直接结束。
 - `chats` 为空：跳到第 4 步，各项数量写 0。
@@ -139,7 +139,7 @@ rm -rf /tmp/butler/scan-20261224-1010
 > butler todo add --json @/tmp/butler/scan-20261224-1010/oc_5ad11d72b830411d72b836c20-todo.json
 > ```
 >
-> 可选字段：`detail`（补充背景）、`due`（`YYYY-MM-DD`）、`merge_into`、`new_reason`。
+> `chat_id`、`message_id` 照抄消息文件里的，命令会核对这条消息确实在这个群里，不对就报 `invalid_args`，整批不写。可选字段：`detail`（补充背景）、`due`（`YYYY-MM-DD`）、`merge_into`、`new_reason`，后两个只能填一个。
 >
 > 直接记给用户的，一次一条，`kind` 只能是 `亲自办` 或 `待回复`：
 >
@@ -160,7 +160,7 @@ rm -rf /tmp/butler/scan-20261224-1010
 > butler mine add --json @/tmp/butler/scan-20261224-1010/oc_5ad11d72b830411d72b836c20-mine-1.json
 > ```
 >
-> `待回复` 必须有 `draft`；`亲自办` 不填 `draft`，在 `reason` 里写清要用户做的一个具体动作，说不清的事写明看不懂哪里。
+> `待回复` 必须有 `draft`；`亲自办` 不填 `draft`，在 `reason` 里写清要用户做的一个具体动作，说不清的事写明看不懂哪里。可选字段：`due`、`merge_into`、`new_reason`。
 >
 > 「要我表态，后面还有活」的，先 `todo add`，再用返回的编号转给用户：
 >
@@ -181,8 +181,13 @@ rm -rf /tmp/butler/scan-20261224-1010
 >
 > **4. 处理返回**
 >
+> `todo add` 逐项返回在 `items` 里，顺序同输入；`mine add` 直接返回一项。
+>
 > - `created`、`merged`：写入成功。
-> - `similar`：没有写入。看 `existing`：同一件事就填 `merge_into` 重写这一条；确实是另一件事就填 `new_reason` 说明区别再重写。已经写入成功的不要再写。
+> - `similar`：没有写入。看 `existing` 里每条的 `status`，再决定这一条怎么办，已经写入成功的不要再写：
+>   - 同一件事，还没结束：填 `merge_into` 重写。
+>   - 同一件事，已经 `已完成` 或 `已取消`：跳过，算成功，不计入新增。不要并入已结束的，那会报 `invalid_transition`，并且同一个数组里的其他项也都不写。
+>   - 确实是另一件事（包括同一条消息里的另一件事）：填 `new_reason` 说明区别再重写。
 > - 「要我表态，后面还有活」的并入了已有的管家待办时，查第 1 步的列表或 `existing`：那条状态还是 `待派发`，就照样执行 `mine add`（上一轮可能只写了一半）；其他状态不再转。
 > - `existed`：这条已经转给用户了，算成功，不计入新增。
 > - `lock_timeout`：重试一次。
@@ -196,7 +201,9 @@ rm -rf /tmp/butler/scan-20261224-1010
 > butler commit oc_5ad11d72b830411d72b836c20 --read /tmp/butler/scan-20261224-1010/oc_5ad11d72b830411d72b836c20.json --summary @/tmp/butler/scan-20261224-1010/oc_5ad11d72b830411d72b836c20-summary.md
 > ```
 >
-> `substantive_count` 为 0 时去掉 `--summary`。`has_more` 为 true 也照常提交，剩下的下一轮继续，不要在本轮再读。
+> - `substantive_count` 为 0 时去掉 `--summary`。
+> - `has_more` 为 true 也照常提交，然后结束这个群，**不要在本轮再读**，剩下的留给下一轮。它有两种原因：一次最多读约 200 条；最近 5 秒的消息总是留到下一轮。群里一直有人说话时它会一直为 true，反复读不会读完。
+> - 返回 `summary_updated` 为 false、而你带了 `--summary`：别处已经提交了更新的结果，这次没有写入，算成功。
 >
 > **6. 交回**：只交回下面的 JSON，不要带消息原文：
 >

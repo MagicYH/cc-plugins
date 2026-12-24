@@ -5,7 +5,7 @@ import { ButlerError, ErrorCode } from './errors.js';
 import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
 import { lacksDecision } from './mine.js';
-import { DIRECT, ENDED, getById, isEnded, requireId, tableOf } from './todo.js';
+import { DIRECT, ENDED, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -31,20 +31,20 @@ function parseErrors(text) {
   return [{ code: ErrorCode.INTERNAL, message: text }];
 }
 
-/** 今天的运行日志里记下的错误。 */
+/** 近 24 小时的运行日志里记下的错误，day 是那一轮的日期。带上前一天，否则最后一次巡检之后才记下的会漏报。 */
 async function loggedErrors(ctx, now) {
   const runs = await ctx.tables.runs.list(
-    [['started_at', '>', parseTime(formatDay(now)) - 1], ['errors', 'non_empty']],
+    [['started_at', '>', now - DAY], ['errors', 'non_empty']],
     { sort: [['started_at', 'asc']] },
   );
-  const errors = runs.flatMap((row) => parseErrors(row.errors));
+  const errors = runs.flatMap((row) => parseErrors(row.errors).map((e) => ({ ...e, day: formatDay(row.started_at) })));
   const chatIds = [...new Set(errors.map((e) => e.chat_id).filter(Boolean))];
   const chats = chatIds.length
     ? await ctx.tables.chats.list({ logic: 'or', conditions: chatIds.map((id) => ['chat_id', '==', id]) })
     : [];
-  return errors.map(({ code, chat_id: chatId, message }) => {
+  return errors.map(({ code, chat_id: chatId, message, day }) => {
     const name = chats.find((c) => c.chat_id === chatId)?.chat_name;
-    return { key: chatId ? `${chatId}:${code}` : code, message: name && !message.includes(name) ? `「${name}」：${message}` : message };
+    return { day, key: chatId ? `${chatId}:${code}` : code, message: name && !message.includes(name) ? `「${name}」：${message}` : message };
   });
 }
 
@@ -77,8 +77,10 @@ export async function listReport(ctx) {
   const now = ctx.now();
   const today = formatDay(now);
   const { asked, error_reported: reported } = ctx.state.read();
-  /** 去掉今天已经报过的；同一种错误只留最后一次的说明。 */
-  const freshErrors = (errors) => [...new Map(errors.map((e) => [e.key, e])).values()].filter((e) => reported[e.key] !== today);
+  /** 同一种错误只留最后一次的说明；它发生的当天或之后已经报过的去掉。没写 day 的是今天的。 */
+  const freshErrors = (errors) => [...new Map(errors.map((e) => [e.key, e])).values()]
+    .filter(({ key, day = today }) => !(reported[key] >= day))
+    .map(({ key, message }) => ({ key, message }));
 
   if (!ctx.config) {
     const message = notInitialized(ctx).message;
@@ -146,8 +148,11 @@ export async function markReported(ctx, { new: added = [], closed = [], ask = []
     // 先全部查到再写，编号写错时一条都不标
     const newRows = (await read(added)).filter((row) => !row.reported_at);
     // 通知之后又被重开的不标，否则它下次结束就不会再报
-    const closedRows = (await read(closed)).filter((row) => isEnded(row) && !row.closed_reported_at);
+    const endedRows = (await read(closed)).filter(isEnded);
+    const closedRows = endedRows.filter((row) => !row.closed_reported_at);
     for (const row of newRows) await ctx.tables.mine.update(row.record_id, { reported_at: now });
+    // 先标 B 名下的 M 再标 B：中途中断时 B 还会再报，重跑能补完
+    for (const row of endedRows) if (tableOf(row.id) === 'todos') await markMineReported(ctx, row.id);
     for (const row of closedRows) await ctx.tables[tableOf(row.id)].update(row.record_id, { closed_reported_at: now });
     const count = { new: newRows.length, closed: closedRows.length, ask: 0, errors: 0 };
     if (ask.length || errors.length) {

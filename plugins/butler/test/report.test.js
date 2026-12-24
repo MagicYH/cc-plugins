@@ -11,12 +11,13 @@ const NOW = at('24 10:40');
 /** 正常的最近一次扫描，免得每个用例都报 scan_overdue */
 const SCAN = { run_id: 'scan-1', kind: '扫描', started_at: at('24 09:10'), finished_at: at('24 09:14') };
 
-function world(seed = {}, { state, env = tempEnv() } = {}) {
-  const tables = memoryTables({ runs: [SCAN], ...seed });
+function world(seed = {}, { state, env = tempEnv(), onWrite } = {}) {
+  const tables = memoryTables({ runs: [SCAN], ...seed }, { onWrite });
   const statePath = join(env.BUTLER_HOME, 'state.json');
   if (state) writeFileSync(statePath, JSON.stringify(state));
   const w = {
     now: NOW,
+    env,
     tables,
     state: () => JSON.parse(readFileSync(statePath, 'utf8')),
     run: async (...argv) => {
@@ -87,12 +88,55 @@ test('ask：关了没写结论的 M、问过但没定群的 B，每天一次', a
   assert.deepEqual((await w.run('list')).ask, []);
 });
 
-test('errors：只看当天的日志，同一个群的同一种错误每天一次', async () => {
+test('errors：昨晚最后一次巡检之后的错误，第二天补报一次；昨晚报过的不再报', async () => {
+  const errors = JSON.stringify([{ code: 'lark_error', chat_id: 'oc_a', message: 'x' }]);
+  const runs = [{ ...SCAN, started_at: at('23 19:10'), errors }, SCAN];
+  const w = world({ runs });
+  assert.deepEqual(await keys(w), ['oc_a:lark_error']);
+  await w.run('done', '--errors', 'oc_a:lark_error');
+  assert.deepEqual(await keys(w), []);
+
+  const reported = { state: { asked: {}, error_reported: { 'oc_a:lark_error': '2026-12-23' } } };
+  assert.deepEqual(await keys(world({ runs }, reported)), []);
+  // 今天又出了同一种错误，照常报
+  assert.deepEqual(await keys(world({ runs: [runs[0], { ...SCAN, errors }] }, reported)), ['oc_a:lark_error']);
+});
+
+test('重开 B 之后不再报旧的 M；标记写到一半崩溃后重跑能补完', async () => {
+  const seed = () => ({
+    todos: [{ id: 'B-2222', title: '甲', status: '已完成' }],
+    mine: [{ id: 'M-2222', title: '旧', kind: '待回复', status: '已完成', from_todo: 'B-2222' }],
+  });
+  const reopen = (w) => runCli(['todo', 'update', 'B-2222', '--status', '进行中', '--reason', 'x'], w.env, { lark: fakeLark(), tables: w.tables, now: () => NOW });
+  const w = world(seed());
+  assert.deepEqual(await w.run('done', '--closed', 'B-2222'), { new: 0, closed: 1, ask: 0, errors: 0 });
+  await reopen(w);
+  assert.deepEqual((await w.run('list')).closed, []);
+
+  for (const step of [1, 2]) {
+    let writes = 0;
+    const c = world(seed(), { onWrite: () => { if (++writes === step) throw new Error('崩溃'); } });
+    assert.equal((await c.run('done', '--closed', 'B-2222')).code, 'internal');
+    assert.deepEqual(ids((await c.run('list')).closed), ['B-2222']);
+    assert.equal((await c.run('done', '--closed', 'B-2222')).closed, 1);
+    await reopen(c);
+    assert.deepEqual((await c.run('list')).closed, []);
+  }
+
+  // 我亲口说结束的 B 不经过 report done
+  const said = seed();
+  said.todos[0].closed_reported_at = 1;
+  const s = world(said);
+  await reopen(s);
+  assert.deepEqual((await s.run('list')).closed, []);
+});
+
+test('errors：只看近 24 小时的日志，同一个群的同一种错误每天一次', async () => {
   const error = (message, chat = 'oc_pay') => ({ code: 'lark_error', chat_id: chat, message });
   const w = world({
     chats: [{ chat_id: 'oc_pay', chat_name: '支付重构' }],
     runs: [
-      { ...SCAN, started_at: at('23 23:59'), finished_at: 1, errors: JSON.stringify([error('昨天的', 'oc_old')]) },
+      { ...SCAN, started_at: at('23 10:39'), finished_at: 1, errors: JSON.stringify([error('昨天的', 'oc_old')]) },
       { ...SCAN, started_at: at('24 00:00'), errors: JSON.stringify([error('第一次'), { code: 'auth_required', message: '授权失效' }]) },
       { ...SCAN, errors: JSON.stringify([error('第二次')]) },
       { run_id: 'p', kind: '巡检', started_at: at('24 09:40'), errors: '手工改坏了' },

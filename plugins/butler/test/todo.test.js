@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseTime } from '../lib/time.js';
 import { buildContext } from '../lib/cli.js';
+import { ButlerError } from '../lib/errors.js';
 import { TRANSITIONS, checkTransition, newIds } from '../lib/todo.js';
 import { fakeLark, memoryTables, runCli, tempEnv } from './helpers.js';
 
@@ -20,11 +21,12 @@ const GROUP = {
 const DIRECT = { source: '我直接派的', title: '列出没迁完的服务', detail: '查下还差哪些服务' };
 
 /** @param {{seed?: object, replies?: Record<string,string>, chatId?: string, onWrite?: Function}} [options] replies：消息 → 它引用的消息 */
-function world({ seed = {}, replies = {}, chatId, onWrite, now = NOW } = {}) {
+function world({ seed = {}, replies = {}, chatId, onWrite, now = NOW, api } = {}) {
   const tables = memoryTables(seed, { onWrite });
   const env = tempEnv(undefined, chatId ? { BOTMUX_CHAT_ID: chatId } : {});
   const lark = fakeLark((args) => {
     const id = args[2]?.split('/').at(-1);
+    if (args[0] === 'api' && api) return api(id);
     return args[0] === 'api' ? { items: [{ message_id: id, chat_id: 'oc_pay', message_position: 318, parent_id: replies[id] }] } : { name: '支付重构' };
   });
   const run = async (...argv) => {
@@ -92,6 +94,30 @@ test('todo add：任何一项不合法，整批不写', async () => {
   assert.equal((await w.add(DIRECT, { ...GROUP, merge_into: 'B-9999' })).code, 'not_found');
   assert.equal((await w.add()).code, 'invalid_args');
   assert.equal(w.todos.length, 1);
+});
+
+test('来源和依据的消息不存在、不在源群：整批不写；查不到结论的放行', async () => {
+  const other = { om_other: { items: [{ message_id: 'om_other', chat_id: 'oc_other' }] }, om_none: new ButlerError('lark_error', 'x', { code: 99992354 }), om_limit: new ButlerError('lark_error', 'x', { code: 99991400 }) };
+  const api = (id) => other[id] ?? { items: [{ message_id: id, chat_id: 'oc_pay' }] };
+  const seed = { todos: [todo({ chat_id: 'oc_pay' }), todo({ id: 'B-9D4K', source: '我直接派的' })] };
+  for (const id of ['om_other', 'om_none']) {
+    const w = world({ seed, api });
+    const before = structuredClone(w.todos);
+    for (const extra of [{}, { merge_into: 'B-7K2M' }]) {
+      const error = await w.add(GROUP, { ...GROUP, message_id: id, ...extra });
+      assert.equal(error.code, 'invalid_args');
+      assert.match(error.message, new RegExp(`第 2 项.*${id}`));
+    }
+    assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', id)).code, 'invalid_args');
+    assert.deepEqual(w.todos, before);
+  }
+  const w = world({ seed, api });
+  assert.equal((await w.add({ ...GROUP, message_id: 'om_limit' })).items[0].result, 'created');
+  assert.equal(w.todos.at(-1).link, 'https://applink.feishu.cn/client/chat/open?openChatId=oc_pay');
+  assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_limit')).status, '已取消');
+  // 直接派的没有源群，只核对存在
+  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_none')).code, 'invalid_args');
+  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_other')).status, '已取消');
 });
 
 test('去重：同一条消息查两张表，不论是否结束；消息 ID 精确匹配', async () => {

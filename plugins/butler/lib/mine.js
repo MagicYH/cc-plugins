@@ -6,9 +6,9 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireChatId } from './chat.js';
 import {
-  DIRECT, RESUMED, SOURCE_FIELDS, appendLine, assertWorkChat, checkFields, checkMergeChoice, checkOption, checkSource,
+  DIRECT, RESUMED, SOURCE_FIELDS, appendLine, assertWorkChat, checkEvidence, checkFields, checkMergeChoice, checkOption, checkSource,
   checkText, checkTransition, closeEvidence, findSimilar, getById, isEnded, loadMergeTarget, loadRelated,
-  mergePatch, newIds, openMineOf, parseDue, parseReviewAt, reopenPatch, requireId, requireMessageId, resolveSource, save, view,
+  mergePatch, newIds, openMineOf, parseDue, parseReviewAt, reopenTodo, requireId, resolveSource, save, view,
 } from './todo.js';
 
 const invalid = (message) => new ButlerError(ErrorCode.INVALID_ARGS, message);
@@ -126,7 +126,7 @@ async function addFromChat(ctx, item) {
 /** @param {object} input 字段见设计文档第 7.5 节 */
 export async function addMine(ctx, input) {
   const item = checkAdd(ctx, input);
-  if (item.message_id && !item.merge_into) Object.assign(item, await resolveSource(ctx, item));
+  if (item.message_id) Object.assign(item, await resolveSource(ctx, item, '这条待办'));
   return ctx.withWriteLock(() => (item.from_todo ? transferFromTodo(ctx, item) : addFromChat(ctx, item)));
 }
 
@@ -162,7 +162,6 @@ function todoPatch(ctx, todo, mine, o, result) {
 function checkUpdate(ctx, o) {
   checkOption(ctx, 'mine', 'status', o.status, '--status');
   if (o.status === '待处理') throw new ButlerError(ErrorCode.INVALID_TRANSITION, '改回「待处理」要用 mine reopen');
-  if (o.evidence) requireMessageId(o.evidence);
   if (o.status === '已取消') {
     if (!o.reason) throw invalid('取消必须带 --reason');
     if (o.decision || o.result) throw invalid('取消时用 --reason 说明，不带 --decision 和 --result');
@@ -182,6 +181,7 @@ const summary = (mine, todo, reopenedFrom = null) => ({
 export async function updateMine(ctx, id, o) {
   requireId(id, 'M');
   checkUpdate(ctx, o);
+  if (o.evidence) await checkEvidence(ctx, await getById(ctx, id, 'M'), o.evidence);
   return ctx.withWriteLock(async () => {
     const mine = await getById(ctx, id, 'M');
     let todo = mine.from_todo ? await getById(ctx, mine.from_todo, 'B') : null;
@@ -242,7 +242,7 @@ export async function reopenMine(ctx, id, reason) {
     }
     if (isEnded(todo)) {
       checkTransition(todo, 'reopen', '进行中');
-      todo = await save(ctx, todo, reopenPatch(todo, reason, now));
+      todo = await reopenTodo(ctx, todo, reason);
     } else if (todo.status === '等我处理') {
       checkTransition(todo, 'mine_closed', '进行中');
       todo = await save(ctx, todo, { ...RESUMED, progress: appendLine(todo.progress, `重开 ${id}：${reason}`, now) });

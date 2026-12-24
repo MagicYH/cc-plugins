@@ -88,7 +88,7 @@ test('log：参数错误', async () => {
   const s = setup();
   const bad = [
     [], { kind: '巡检' }, { run_id: 'x' }, { run_id: 'x', kind: '巡检', foo: 1 }, { run_id: 'x', kind: '巡检', chats: -1 }, { run_id: 'x', kind: '巡检', chats: '2' },
-    { run_id: 'x', kind: '巡检', started_at: '昨天' }, { run_id: 'x', kind: '巡检', errors: [{ code: 'a' }] }, { run_id: 'x', kind: '别的' },
+    { run_id: 'x', kind: '巡检', started_at: '昨天' }, { run_id: 'x', kind: '巡检', errors: [{ code: 'a' }] }, { run_id: 'x', kind: '巡检', errors: [{ code: 'a', message: { text: 'b' } }] }, { run_id: 'x', kind: '别的' },
   ];
   for (const v of bad) assert.equal((await s.run('log', '--json', JSON.stringify(v))).out.error.code, 'invalid_args', JSON.stringify(v));
   assert.equal(s.tables.runs.rows.length, 0);

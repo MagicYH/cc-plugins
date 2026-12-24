@@ -27,7 +27,7 @@ function checkInput(input) {
     if (input[key] !== undefined && !(Number.isInteger(input[key]) && input[key] >= 0)) throw invalid(`${key} 需要非负整数`);
   }
   const { errors = [] } = input;
-  if (!Array.isArray(errors) || errors.some((e) => !e?.code || !e.message)) throw invalid('errors 需要数组，每项含 code、message');
+  if (!Array.isArray(errors) || errors.some((e) => ![e?.code, e?.message].every((v) => typeof v === 'string' && v))) throw invalid('errors 需要数组，每项含文本的 code、message');
 }
 
 /** 已有错误后面追加新的；内容完全相同的不重复加，所以重复执行没有副作用。 */

@@ -9,15 +9,34 @@
 // - 批量更新：`base +record-batch-update --json '{"update_records":{"<记录ID>":{...}}}'`，不检查记录是否存在。
 // - 删除：`base +record-delete --record-id R --yes`。
 // 每批最多 200 条。同一张表并行写会报 1254291，所以每次写都持有写锁，批次之间串行。
-// 飞书的写入是异步生效的，刚写完立刻读可能还是旧值，不要靠马上读回来确认。
+//
+// 飞书的写入是异步生效的，刚写完立刻读可能还是旧值，下一个命令据此查重就会重复新建。所以新增和更新成功后，
+// 在放开写锁前用同样的 +record-list 轮询，看到新值才返回，最多等 CONFIRM_MS。
+// 等不到时照常返回成功，只在 stderr 提示：写入已经成功，报失败会让调用方重试、反而写重。
+//
+// JSON 超过 INLINE_BYTES 时写进临时文件用 `--json @文件` 传。lark-cli 只允许当前目录、/tmp、~/files 下的文件，
+// 所以固定用 /tmp，不用系统临时目录（macOS 上不是 /tmp）。
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ButlerError, ErrorCode } from './errors.js';
 import { formatExact, parseTime } from './time.js';
 
 const PAGE_LIMIT = 200;
 const BATCH_LIMIT = 200;
-/** 单个命令行参数的系统上限是 128 KB，留出余量。 */
+/** 每批的长度上限。单条就超过时自成一批，不截断。 */
 const BATCH_BYTES = 100_000;
+/** 单个命令行参数的系统上限是 128 KB，留出余量，更长的走文件。 */
+const INLINE_BYTES = 110_000;
+/** 写入后最多等多久看到新值，以及轮询间隔（逐次加长，之后保持最后一个）。 */
+export const CONFIRM_MS = 10_000;
+const CONFIRM_DELAYS_MS = [200, 400, 800, 1000];
+/** 确认时按主键筛选的上限，超过就读全表。 */
+const CONFIRM_FILTER_LIMIT = 50;
+
+/** @typedef {{now: () => number, sleep: (ms: number) => Promise<void>}} Clock */
+/** @type {Clock} */
+const REAL_CLOCK = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 
 /** 字段类型：url 是 text 的一种样式，单独区分是因为读出来的格式不同。 */
 const kindOf = (def) => (def.style?.type === 'url' ? 'url' : def.type);
@@ -141,7 +160,42 @@ function toFilter(tableDef, fieldIds, where) {
   };
 }
 
-/** 切成多批：每批不超过 200 条，也不超过命令行参数的长度上限。 */
+/** 比较文本时忽略空白差异：服务端可能改动首尾空白和换行。 */
+const looseText = (v) => v.normalize('NFC').replace(/[\s\u200b\ufeff]+/g, '');
+
+function normalizeUrl(v) {
+  try {
+    return new URL(v.trim()).href;
+  } catch {
+    return v.trim();
+  }
+}
+
+/** 读到的值是不是刚写入的值。时间按读到的精度比较：表格可能只给到秒或分。 */
+function sameValue(def, actual, expected) {
+  if (actual === expected) return true;
+  if (actual === null || expected === null) return def.type === 'text' && !looseText(actual ?? expected);
+  switch (kindOf(def)) {
+    case 'datetime': return [1000, 60_000].some((unit) => actual === Math.floor(expected / unit) * unit);
+    case 'url': return normalizeUrl(actual) === normalizeUrl(expected);
+    case 'text': return looseText(actual) === looseText(expected);
+    default: return false;
+  }
+}
+
+/**
+ * 一行的更新是否已经可见。一次更新是整体生效的；文本被服务端改写过、和写入的对不上时，
+ * 只要已不是写入前的旧值，也说明更新生效了，避免每次都等满。
+ */
+function updateVisible(tableDef, row, expected, before) {
+  return Object.entries(expected).every(([key, value]) => {
+    const def = tableDef.fields[key];
+    if (sameValue(def, row[key], value)) return true;
+    return def.type === 'text' && row[key] !== null && before !== undefined && row[key] !== before[key];
+  });
+}
+
+/** 切成多批：每批不超过 200 条，也不超过长度上限。 */
 function batches(items) {
   const out = [];
   let size = Infinity;
@@ -168,14 +222,32 @@ function batches(items) {
  * @param {import('./config.js').TableConfig} table
  * @param {{name: string, fields: object}} tableDef 模板里的表定义
  * @param {(fn: () => any) => Promise<any>} withWriteLock
+ * @param {Clock} [clock] 写入后等待可见用的时钟，测试可替换
  */
-export function createTable(run, baseToken, table, tableDef, withWriteLock) {
+export function createTable(run, baseToken, table, tableDef, withWriteLock, clock = REAL_CLOCK) {
   const base = ['--base-token', baseToken, '--table-id', table.table_id];
   const keys = Object.keys(tableDef.fields);
+  const primary = keys[0];
+  /** 本进程最近读到的行：更新只给记录 ID，靠它知道主键和写入前的旧值。 */
+  const seen = new Map();
 
   const toCells = (values) => Object.fromEntries(
-    Object.entries(normalizeRow(tableDef, values)).map(([key, v]) => [table.fields[key], writeCell(tableDef.fields[key], v)]),
+    Object.entries(values).map(([key, v]) => [table.fields[key], writeCell(tableDef.fields[key], v)]),
   );
+
+  /** 带 JSON 的写命令；太长时用临时文件传，用完删除。 */
+  async function runJson(args, value) {
+    const json = JSON.stringify(value);
+    if (Buffer.byteLength(json) <= INLINE_BYTES) return run([...args, '--json', json]);
+    const dir = mkdtempSync('/tmp/butler-');
+    try {
+      const path = join(dir, 'body.json');
+      writeFileSync(path, json, { mode: 0o600 });
+      return await run([...args, '--json', `@${path}`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   function toRow(recordId, fieldIds, cells) {
     const row = { record_id: recordId };
@@ -186,45 +258,86 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock) {
     return row;
   }
 
+  async function list(where, { sort, limit = Infinity } = {}) {
+    const extra = [];
+    if (where) extra.push('--filter-json', JSON.stringify(toFilter(tableDef, table.fields, where)));
+    if (sort) extra.push('--sort-json', JSON.stringify(sort.map(([key, dir]) => ({ field: table.fields[key], desc: dir === 'desc' }))));
+    const rows = [];
+    while (rows.length < limit) {
+      const size = Math.min(PAGE_LIMIT, limit - rows.length);
+      const data = await run(['base', '+record-list', ...base, '--format', 'json', '--limit', String(size), '--offset', String(rows.length), ...extra]);
+      const page = data?.data ?? [];
+      page.forEach((cells, i) => rows.push(toRow(data.record_id_list[i], data.field_id_list, cells)));
+      if (!page.length || !(data.has_more ?? page.length === size)) break;
+    }
+    for (const row of rows) seen.set(row.record_id, { ...row });
+    return rows;
+  }
+
+  /**
+   * 等刚写入的行都能读到新值，一次查询覆盖整批。从不抛错：写入已经成功。
+   * @param {{id: string, values: object, created?: boolean}[]} written 新建的行只要读得到就算（整行一次写入）
+   */
+  async function confirm(written) {
+    if (!written.length) return;
+    const before = new Map(written.map(({ id }) => [id, seen.get(id)]));
+    let pending = written;
+    let problem = '还读不到新值';
+    const start = clock.now();
+    for (let i = 0; ; i++) {
+      const names = pending.map(({ id, values }) => values[primary] ?? before.get(id)?.[primary]);
+      const filtered = names.length <= CONFIRM_FILTER_LIMIT && names.every(Boolean);
+      try {
+        const rows = new Map((await list(filtered ? { logic: 'or', conditions: [...new Set(names)].map((name) => [primary, '==', name]) } : undefined))
+          .map((row) => [row.record_id, row]));
+        pending = pending.filter(({ id, values, created }) => {
+          const row = rows.get(id);
+          return !row || !(created || updateVisible(tableDef, row, values, before.get(id)));
+        });
+        if (!pending.length) return;
+      } catch (e) {
+        problem = e.message;
+      }
+      const delay = CONFIRM_DELAYS_MS[Math.min(i, CONFIRM_DELAYS_MS.length - 1)];
+      if (clock.now() - start + delay > CONFIRM_MS) break;
+      await clock.sleep(delay);
+    }
+    process.stderr.write(`butler: 「${tableDef.name}」已写入 ${pending.length} 条，但 ${CONFIRM_MS / 1000} 秒内没能确认生效（${problem}），不要重复写入\n`);
+  }
+
   return {
     /**
      * 读满足条件的行，条件在服务端筛选。
-     * @param {Parameters<typeof normalizeWhere>[1]} [where] 省略时读全表
-     * @param {{sort?: [string, 'asc'|'desc'][], limit?: number}} [options]
-     * @returns {Promise<Row[]>}
+     * @type {(where?: Parameters<typeof normalizeWhere>[1], options?: {sort?: [string, 'asc'|'desc'][], limit?: number}) => Promise<Row[]>}
+     *   省略 where 时读全表
      */
-    async list(where, { sort, limit = Infinity } = {}) {
-      const extra = [];
-      if (where) extra.push('--filter-json', JSON.stringify(toFilter(tableDef, table.fields, where)));
-      if (sort) extra.push('--sort-json', JSON.stringify(sort.map(([key, dir]) => ({ field: table.fields[key], desc: dir === 'desc' }))));
-      const rows = [];
-      while (rows.length < limit) {
-        const size = Math.min(PAGE_LIMIT, limit - rows.length);
-        const data = await run(['base', '+record-list', ...base, '--format', 'json', '--limit', String(size), '--offset', String(rows.length), ...extra]);
-        const page = data?.data ?? [];
-        page.forEach((cells, i) => rows.push(toRow(data.record_id_list[i], data.field_id_list, cells)));
-        if (!page.length || !(data.has_more ?? page.length === size)) break;
-      }
-      return rows;
-    },
+    list,
 
     /** @returns {Promise<string>} 新记录 ID */
     async create(values) {
-      const json = JSON.stringify(toCells(values));
-      const data = await withWriteLock(() => run(['base', '+record-upsert', ...base, '--json', json]));
-      const id = data?.record?.record_id_list?.[0];
-      if (!id) throw new ButlerError(ErrorCode.LARK_ERROR, `写入「${tableDef.name}」后没有返回记录 ID：${JSON.stringify(data)}`);
-      return id;
+      const row = normalizeRow(tableDef, values);
+      return withWriteLock(async () => {
+        const data = await runJson(['base', '+record-upsert', ...base], toCells(row));
+        const id = data?.record?.record_id_list?.[0];
+        if (!id) throw new ButlerError(ErrorCode.LARK_ERROR, `写入「${tableDef.name}」后没有返回记录 ID：${JSON.stringify(data)}`);
+        await confirm([{ id, values: row, created: true }]);
+        return id;
+      });
     },
 
     /** @returns {Promise<string[]>} 新记录 ID，顺序同输入 */
     async createMany(valuesList) {
-      const records = valuesList.map(toCells);
+      const rows = valuesList.map((values) => normalizeRow(tableDef, values));
       return withWriteLock(async () => {
         const ids = [];
-        for (const part of batches(records)) {
-          const data = await run(['base', '+record-batch-create', ...base, '--json', JSON.stringify({ create_records: part })]);
-          ids.push(...(data?.record_id_list ?? []));
+        try {
+          for (const part of batches(rows.map(toCells))) {
+            const data = await runJson(['base', '+record-batch-create', ...base], { create_records: part });
+            ids.push(...(data?.record_id_list ?? []));
+          }
+        } finally {
+          // 中途失败时，前面几批也已写入，同样要等可见再放锁
+          await confirm(ids.map((id, i) => ({ id, values: rows[i], created: true })));
         }
         return ids;
       });
@@ -232,17 +345,27 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock) {
 
     /** 只改传入的字段；值为 null 表示清空。 */
     async update(recordId, values) {
-      const cells = toCells(values);
-      if (!Object.keys(cells).length) return;
-      await withWriteLock(() => run(['base', '+record-upsert', ...base, '--record-id', recordId, '--json', JSON.stringify(cells)]));
+      const row = normalizeRow(tableDef, values);
+      if (!Object.keys(row).length) return;
+      await withWriteLock(async () => {
+        await runJson(['base', '+record-upsert', ...base, '--record-id', recordId], toCells(row));
+        await confirm([{ id: recordId, values: row }]);
+      });
     },
 
     /** @param {({record_id: string} & Record<string, any>)[]} updates 每项只改传入的字段 */
     async updateMany(updates) {
-      const entries = updates.map(({ record_id: id, ...values }) => [id, toCells(values)]).filter(([, cells]) => Object.keys(cells).length);
+      const rows = updates.map(({ record_id: id, ...values }) => ({ id, values: normalizeRow(tableDef, values) }))
+        .filter(({ values }) => Object.keys(values).length);
       await withWriteLock(async () => {
-        for (const part of batches(entries)) {
-          await run(['base', '+record-batch-update', ...base, '--json', JSON.stringify({ update_records: Object.fromEntries(part) })]);
+        const written = [];
+        try {
+          for (const part of batches(rows)) {
+            await runJson(['base', '+record-batch-update', ...base], { update_records: Object.fromEntries(part.map(({ id, values }) => [id, toCells(values)])) });
+            written.push(...part);
+          }
+        } finally {
+          await confirm(written);
         }
       });
     },
@@ -257,8 +380,8 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock) {
  * 表格仓库：{chats, shadows, todos, mine, runs}，每项接口见 createTable。
  * @param {import('./lark.js').LarkRunner} run 业务命令传 Bot 身份的 runner
  */
-export function createTables(run, config, template, withWriteLock) {
+export function createTables(run, config, template, withWriteLock, clock) {
   return Object.fromEntries(Object.entries(template.tables).map(
-    ([key, def]) => [key, createTable(run, config.base_token, config.tables[key], def, withWriteLock)],
+    ([key, def]) => [key, createTable(run, config.base_token, config.tables[key], def, withWriteLock, clock)],
   ));
 }

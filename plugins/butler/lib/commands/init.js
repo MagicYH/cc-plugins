@@ -9,13 +9,13 @@
 // 只在它是 p2p、且 BOTMUX_LARK_APP_ID 就是管家应用时才采用。
 
 import { ButlerError, ErrorCode } from '../errors.js';
-import { checkFlags } from '../args.js';
+import { checkFlags, requireFlag } from '../args.js';
 import { DEFAULT_BOTMUX_URL, configProblems, readConfig, requireConfig, writeConfig } from '../config.js';
 import { userOpenId } from '../lark.js';
 import { alignBase, createBase, inspectBase, missingNames, parseBaseToken } from '../provision.js';
 import { createTables } from '../table.js';
 import { createGroup } from '../botmux.js';
-import { chatPrivacy, listChats } from '../chat.js';
+import { chatPrivacy, chatState, listChats } from '../chat.js';
 
 const BACKSTAGE_NAME = '[管家后台]';
 
@@ -46,7 +46,7 @@ async function provision(ctx, lark, appId, bindTo) {
       delete config.backstage_chat_id;
     }
     let action;
-    if (bindTo) {
+    if (bindTo !== undefined) {
       action = 'bound';
       config.base_token = parseBaseToken(bindTo);
       if (config.base_token !== old?.base_token || !config.url) config.url = /^https?:/.test(bindTo) ? bindTo : null;
@@ -68,10 +68,17 @@ async function provision(ctx, lark, appId, bindTo) {
 async function ensureBackstage(ctx, lark) {
   return ctx.withLock('backstage', async () => {
     const config = readConfig(ctx.home);
-    const same = (await listChats(lark.bot)).filter((c) => c.chat_id === config.backstage_chat_id || c.name === BACKSTAGE_NAME);
-    const configured = same.find((c) => c.chat_id === config.backstage_chat_id);
-    let chatId = configured?.chat_id ?? null;
-    for (const c of chatId ? [] : same) {
+    if (config.backstage_chat_id) {
+      const state = await chatState(lark.bot, config.backstage_chat_id);
+      if (state === 'ok') return config.backstage_chat_id;
+      if (state === 'left') {
+        throw new ButlerError(ErrorCode.SHADOW_LEFT, `「${BACKSTAGE_NAME}」（${config.backstage_chat_id}）还在，但管家不在里面，请把管家加回来`);
+      }
+    }
+    // 按创建时间翻页才不会漏群，漏了就会重复建
+    const same = (await listChats(lark.bot, 'create_time')).filter((c) => c.name === BACKSTAGE_NAME);
+    let chatId = null;
+    for (const c of same) {
       // 别人也能建同名群并拉管家进来，所以只复用我在里面、且没有别人的
       if ((await chatPrivacy(lark.bot, c.chat_id, { openId: config.open_id, appId: config.app_id })).private) {
         chatId = c.chat_id;
@@ -135,6 +142,12 @@ async function selfCheck(ctx, lark, config) {
 
 export async function run(ctx, positionals, flags) {
   checkFlags(flags, ['app-id', 'create', 'bind', 'backstage']);
+  for (const name of ['app-id', 'bind']) {
+    if (flags[name] !== undefined) requireFlag(flags, name);
+  }
+  for (const name of ['create', 'backstage']) {
+    if (flags[name] !== undefined && flags[name] !== 'true') throw new ButlerError(ErrorCode.INVALID_ARGS, `--${name} 不带取值，收到：${flags[name]}`);
+  }
   if (flags.create && flags.bind) throw new ButlerError(ErrorCode.INVALID_ARGS, '--create 和 --bind 只能选一个');
   const old = readConfig(ctx.home);
   const appId = flags['app-id'] ?? old?.app_id;

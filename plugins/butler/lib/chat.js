@@ -2,8 +2,10 @@
 
 import { ButlerError, ErrorCode } from './errors.js';
 
-/** 飞书错误码：群 ID 无效。 */
+/** 飞书错误码：群 ID 无效、群已解散、调用者不在群里。 */
 const INVALID_CHAT = 232006;
+const DISSOLVED = 232009;
+const NOT_IN_CHAT = 232011;
 
 export const chatLink = (chatId) => `https://applink.feishu.cn/client/chat/open?openChatId=${chatId}`;
 
@@ -23,6 +25,21 @@ export async function chatInfo(run, chatId) {
     return { name: data?.name || null, external: Boolean(data?.external) };
   } catch (e) {
     if (e.lark?.code === INVALID_CHAT) throw new ButlerError(ErrorCode.NOT_FOUND, `群 ${chatId} 不存在`);
+    throw e;
+  }
+}
+
+/**
+ * 按 ID 查一个已知的群还能不能用。只有飞书明确说不存在或已解散才算 gone，其他查询失败照常抛错。
+ * @returns {Promise<'ok'|'gone'|'left'>} left 表示群还在但当前身份不在里面
+ */
+export async function chatState(run, chatId) {
+  try {
+    const data = await run(['im', 'chats', 'get', '--chat-id', chatId]);
+    return data?.chat_status?.startsWith('dissolved') ? 'gone' : 'ok';
+  } catch (e) {
+    if ([INVALID_CHAT, DISSOLVED].includes(e.lark?.code)) return 'gone';
+    if (e.lark?.code === NOT_IN_CHAT) return 'left';
     throw e;
   }
 }

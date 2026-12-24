@@ -6,7 +6,7 @@
 import { randomInt } from 'node:crypto';
 import { ButlerError, ErrorCode } from './errors.js';
 import { chatInfo, requireChatId } from './chat.js';
-import { fetchMessage, messageLink } from './message-link.js';
+import { checkMessage } from './message-link.js';
 import { formatTime, parseTime } from './time.js';
 
 export const DIRECT = '我直接派的';
@@ -195,16 +195,6 @@ export async function assertWorkChat(ctx, todo) {
 const messageIds = (row) => (row.message_ids ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
 const hasMessage = (row, id) => messageIds(row).includes(id);
 
-/** 这条消息引用回复的是哪条。查不到只影响这一种去重，不拦住写入。 */
-async function parentMessage(ctx, item) {
-  for (const run of [ctx.lark.user, ctx.lark.bot]) {
-    try {
-      return (await fetchMessage(run, item.message_id))?.parent_id || null;
-    } catch { /* 换一个身份 */ }
-  }
-  return null;
-}
-
 async function chatName(ctx, chatId) {
   const [row] = await ctx.tables.chats.list([['chat_id', '==', chatId]], { limit: 1 });
   if (row?.chat_name) return row.chat_name;
@@ -215,13 +205,22 @@ async function chatName(ctx, chatId) {
   }
 }
 
-/** 补全一条群消息待办写表和查重要用的信息。要调飞书，所以在拿写锁之前做。 */
-export async function resolveSource(ctx, item) {
-  return {
-    parent_id: await parentMessage(ctx, item),
-    chat_name: await chatName(ctx, item.chat_id),
-    link: await messageLink(ctx, item.chat_id, item.message_id),
-  };
+/**
+ * 核对群消息来的待办的来源消息，并补全写表和查重要用的信息。消息不存在或不在这个群时抛 invalid_args。
+ * 要调飞书，所以在拿写锁之前做。
+ */
+export async function resolveSource(ctx, item, label) {
+  const { problem, link, parent_id: parentId } = await checkMessage(ctx, item.chat_id, item.message_id);
+  if (problem) throw invalid(`${label}的来源不对：${problem}。message_id 和 chat_id 要照抄 butler messages 的输出`);
+  if (item.merge_into) return {};
+  return { link, parent_id: parentId, chat_name: await chatName(ctx, item.chat_id) };
+}
+
+/** 核对依据的消息：要存在，并且在这条待办的源群里。没有源群的只核对存在。 */
+export async function checkEvidence(ctx, row, messageId) {
+  requireMessageId(messageId);
+  const { problem } = await checkMessage(ctx, row.chat_id, messageId);
+  if (problem) throw invalid(`--evidence-message 不对：${problem}`);
 }
 
 /**
@@ -312,8 +311,8 @@ function checkAddItem(ctx, input, i) {
 export async function addTodos(ctx, input) {
   if (!Array.isArray(input) || !input.length) throw invalid('todo add 的 JSON 要是非空数组');
   const items = input.map((item, i) => checkAddItem(ctx, item, i));
-  for (const item of items) {
-    if (item.message_id && !item.merge_into) Object.assign(item, await resolveSource(ctx, item));
+  for (const [i, item] of items.entries()) {
+    if (item.message_id) Object.assign(item, await resolveSource(ctx, item, `第 ${i + 1} 项`));
   }
   return ctx.withWriteLock(async () => {
     const targets = new Map();
@@ -413,15 +412,25 @@ export function closeMineWithTodo(ctx, mine, todo) {
 /** 恢复成「进行中」并等着派发（派发时间为空）。因我的决定、对账、重开恢复时都用它。 */
 export const RESUMED = Object.freeze({ status: '进行中', dispatch_count: 0, dispatched_at: null, review_count: 0 });
 
-/** 重开一条已结束的 B。旧结果挪进进展，不留在结果列里让人误以为已经办完。 */
-export function reopenPatch(todo, reason, now) {
-  return {
+/** 某条 B 的结束已经告诉过我时，它名下已结束的 M 不再单独报。 */
+export async function markMineReported(ctx, todoId) {
+  const rows = await ctx.tables.mine.list([['from_todo', '==', todoId], ['status', 'in', ENDED], ['closed_reported_at', 'empty']]);
+  for (const row of rows) await ctx.tables.mine.update(row.record_id, { closed_reported_at: ctx.now() });
+}
+
+/**
+ * 重开一条已结束的 B。旧结果挪进进展，不留在结果列里让人误以为已经办完。
+ * B 的结束已经告诉过我（包括我亲口说的）时，先标记旧的 M，否则 B 恢复后它们会被当成新结束的。
+ */
+export async function reopenTodo(ctx, todo, reason) {
+  if (todo.closed_reported_at) await markMineReported(ctx, todo.id);
+  return save(ctx, todo, {
     ...RESUMED,
-    progress: appendLine(todo.progress, `重开：${reason}${todo.result ? `（之前的结果：${todo.result}）` : ''}`, now),
+    progress: appendLine(todo.progress, `重开：${reason}${todo.result ? `（之前的结果：${todo.result}）` : ''}`, ctx.now()),
     result: null,
     close_evidence: null,
     closed_reported_at: null,
-  };
+  });
 }
 
 // ---------- todo update ----------
@@ -450,9 +459,6 @@ function statusPatch(ctx, todo, o) {
     case '待派发':
       need(o.evidence, '--evidence-message');
       return { status: o.status, review_count: 0, progress: appendLine(todo.progress, `收到材料：${o.evidence}`, ctx.now()) };
-    case '进行中':
-      need(o.reason, '--reason');
-      return reopenPatch(todo, o.reason, ctx.now());
     default:
       if (o.status === '已完成') need(o.result, '--result');
       return { status: o.status, result: o.result ?? null, close_evidence: closeEvidence(o), closed_reported_at: o.byMe ? ctx.now() : null };
@@ -466,11 +472,11 @@ function statusPatch(ctx, todo, o) {
 export async function updateTodo(ctx, id, o) {
   requireId(id, 'B');
   if (o.status) checkOption(ctx, 'todos', 'status', o.status, '--status');
-  if (o.evidence) requireMessageId(o.evidence);
   if (!o.status && !o.progress) throw invalid('至少要带 --status 或 --progress');
   for (const [flag, [key, statuses]] of Object.entries(FLAG_STATUS)) {
     if (o[key] && !statuses.includes(o.status)) throw invalid(`${flag} 只能和 --status ${statuses.join(' / ')} 一起用`);
   }
+  if (o.evidence) await checkEvidence(ctx, await getById(ctx, id, 'B'), o.evidence);
   return ctx.withWriteLock(async () => {
     const todo = await getById(ctx, id, 'B');
     await assertWorkChat(ctx, todo);
@@ -491,6 +497,11 @@ export async function updateTodo(ctx, id, o) {
       throw new ButlerError(ErrorCode.INVALID_TRANSITION, `${id} 还有未结束的 ${openMine[0].id}，先结束它再重开`);
     }
     const base = o.progress ? { progress: appendLine(todo.progress, o.progress, ctx.now()), dispatch_count: 0 } : {};
+    if (o.status === '进行中') {
+      if (!o.reason) throw invalid('重开必须带 --reason');
+      const { status } = await reopenTodo(ctx, { ...todo, ...base }, o.reason);
+      return { id, status, closed_mine: null };
+    }
     const saved = await save(ctx, todo, { ...base, ...(o.status && statusPatch(ctx, { ...todo, ...base }, o)) });
     return closing ? closeAll(saved) : { id, status: saved.status, closed_mine: null };
   });

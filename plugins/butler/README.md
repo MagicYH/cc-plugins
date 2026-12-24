@@ -33,17 +33,17 @@
 
 前置条件：
 
-- 管家 Bot 已跑在 botmux 上，你是它的主人。
+- 管家 Bot 已跑在 botmux 上，你是它的主人，**没有开 botmux 沙盒**：写表的锁和配置都是本机文件，沙盒里的会话看不到同一份，锁会失效，配置也可能丢失。
 - Node.js >= 20，本机有 lark-cli（按 1.0.101 核对）。
 - 管家应用在飞书开发者后台开通了下面两组权限，并发布了版本。
 
 | 身份 | 用途 | 权限 |
 | --- | --- | --- |
-| 你（用户身份） | 列群、群成员名 | `im:chat:read`、`im:chat.members:read` |
+| 你（用户身份） | 列群、查群名、读群成员名 | `im:chat:read`、`im:chat.members:read` |
 | 你（用户身份） | 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user`（敏感权限，可能要管理员审批） |
 | 你（用户身份） | 建表、补列，只在初始化时用 | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:table:delete`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
-| 管家 Bot（应用身份） | 判断自己在哪些群、建后台群、发通知 | `im:chat:read`、`im:chat:create`、`im:message:send_as_bot` |
-| 管家 Bot（应用身份） | 读写表格 | `base:table:read`、`base:field:read`、`base:record:read`、`base:record:create`、`base:record:update`、`base:record:delete`（自检试写后删除） |
+| 管家 Bot（应用身份） | 判断自己在哪些群、查后台群成员、建后台群、发通知 | `im:chat:read`、`im:chat.members:read`、`im:chat:create`、`im:message:send_as_bot` |
+| 管家 Bot（应用身份） | 读写表格 | `base:record:read`、`base:record:create`、`base:record:update`、`base:record:delete`（自检试写后删除） |
 
 步骤：
 
@@ -61,8 +61,8 @@
 | --- | --- |
 | `butler init [--app-id 应用ID] [--create] [--bind 表格链接] [--backstage]` | 建表或绑定、准备后台群；不带参数只自检。首次必须带 `--app-id` |
 | `butler scan` | 列出有新消息的群 |
-| `butler messages 群ID --out 文件` | 读水位线之后的消息。`--around 消息ID` 改为读这条前后各 20 条，不影响水位线 |
-| `butler commit 群ID --read 文件 [--summary @文件]` | 写群摘要并推进水位线 |
+| `butler messages 群ID --out 文件` | 读水位线之后的消息，一次最多约 200 条，最近 5 秒的留到下一轮。`--around 消息ID` 改为读这条前后各 20 条，不影响水位线 |
+| `butler commit 群ID --read 文件 [--summary @文件]` | 写群摘要并推进水位线；读取文件比表里旧时不写 |
 | `butler chat set 群ID --ignore true` | 忽略一个群；`false` 恢复 |
 | `butler todo add --json @文件` | 新增管家待办，文件是数组 |
 | `butler todo list [--open] [--due] [--chat-id 群ID] [--source 我直接派的]` | 列出管家待办 |
@@ -71,7 +71,7 @@
 | `butler mine add --json @文件` | 新增一条我的待办 |
 | `butler mine list [--open] [--chat-id 群ID]` | 列出我的待办 |
 | `butler mine update 编号 --status 状态 [--decision] [--result] [--reason] [--evidence-message] [--by-me]` | 完成或取消。`待决定` 完成时必须带 `--decision`，取消时必须带 `--reason` |
-| `butler mine reopen 编号 --reason 文本` | 重开 |
+| `butler mine reopen 编号 --reason 文本` | 重开。有关联管家待办的会生成新编号 |
 | `butler report list` | 列出还没告诉你的事 |
 | `butler report done [--new] [--closed] [--ask] [--errors]` | 通知发出后标记，多个用逗号分隔 |
 | `butler log --json @文件` | 写运行日志 |
@@ -94,7 +94,7 @@
 | `miss_limit` | 10 | 连续多少个群没有新消息就停止探测 |
 | `lookback_days` | 3 | 新群首次往前看多少天 |
 | `include_external` | false | 是否扫描外部群 |
-| `scan_overdue_hours` | 3 | 多久没有新的扫描就提醒 |
+| `scan_overdue_hours` | 3 | 多久没有新的扫描就提醒，只算 9 点到 20 点 |
 
 改 `settings` 时保留文件里的其他字段。
 

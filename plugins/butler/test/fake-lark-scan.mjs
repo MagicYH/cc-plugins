@@ -3,7 +3,7 @@
 // 状态在 FAKE_LARK_STATE 指向的 JSON 文件里：{chats: {user, bot}, messages: {群ID: [...]}, tables, fail, calls}。
 // fail 是正则文本，命中「身份 命令行」的调用返回错误；failAuth 为 true 时返回授权过期。
 import { readFileSync, writeFileSync } from 'node:fs';
-import { flag } from './helpers.js';
+import { fakeMessages, flag } from './helpers.js';
 
 const args = process.argv.slice(2);
 const path = process.env.FAKE_LARK_STATE;
@@ -11,8 +11,6 @@ const state = JSON.parse(readFileSync(path, 'utf8'));
 const as = flag(args, '--as');
 const line = `${as} ${args.join(' ')}`;
 state.calls.push(line);
-
-const sec = (v) => Math.floor(Number(v) / 1000);
 
 function records() {
   const t = state.tables[flag(args, '--table-id')];
@@ -28,8 +26,8 @@ function records() {
     case '+record-batch-create': return { record_id_list: json.create_records.map((cells) => upsert(undefined, cells)) };
     case '+record-batch-update': Object.entries(json.update_records).forEach(([id, cells]) => upsert(id, cells)); return {};
     case '+record-list': {
-      const { conditions = [] } = JSON.parse(flag(args, '--filter-json') ?? '{}');
-      const hit = (r) => conditions.every(([f, op, v]) => (op === '==' ? r.cells[f] === v : String(r.cells[f] ?? '').includes(v)));
+      const { logic = 'and', conditions = [] } = JSON.parse(flag(args, '--filter-json') ?? '{}');
+      const hit = (r) => !conditions.length || conditions[logic === 'or' ? 'some' : 'every'](([f, op, v]) => (op === '==' ? r.cells[f] === v : String(r.cells[f] ?? '').includes(v)));
       const found = t.filter(hit);
       const fields = [...new Set(found.flatMap((r) => Object.keys(r.cells)))];
       return { field_id_list: fields, record_id_list: found.map((r) => r.id), data: found.map((r) => fields.map((f) => r.cells[f] ?? null)), has_more: false };
@@ -40,14 +38,7 @@ function records() {
 
 function messages() {
   const p = JSON.parse(flag(args, '--params'));
-  if (p.only_thread_root_messages !== true) throw new Error('缺少 only_thread_root_messages');
-  const dir = p.sort_type === 'ByCreateTimeAsc' ? 1 : -1;
-  const all = (state.messages[p.container_id] ?? [])
-    .filter((m) => !p.start_time || sec(m.create_time) >= Number(p.start_time))
-    .sort((a, b) => dir * (sec(a.create_time) - sec(b.create_time)));
-  const from = Number(p.page_token ?? 0);
-  const to = from + p.page_size;
-  return { items: all.slice(from, to), has_more: to < all.length, page_token: to < all.length ? String(to) : '' };
+  return fakeMessages(state.messages[p.container_id] ?? [], p);
 }
 
 function data() {

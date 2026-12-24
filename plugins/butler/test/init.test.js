@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { loadTemplate } from '../lib/config.js';
 import { ButlerError } from '../lib/errors.js';
 import { createGroup } from '../lib/botmux.js';
-import { fakeBase, fakeLark, runCli, tempEnv } from './helpers.js';
+import { fakeBase, fakeLark, runCli, sampleConfig, tempEnv } from './helpers.js';
 
 const template = loadTemplate();
 const P2P = { BOTMUX_CHAT_TYPE: 'p2p', BOTMUX_CHAT_ID: 'oc_p2p', BOTMUX_LARK_APP_ID: 'cli_butler' };
@@ -103,10 +103,16 @@ test('--bind：有类型冲突时什么都不改，也不写配置', async () =>
 });
 
 test('--bind：不是本插件建的表格直接拒绝，不往里加表', async () => {
-  const base = fakeBase({ tables: [{ id: 'tblA', name: '客户', fields: [], records: [] }] });
-  const { out } = await runCli(['init', '--app-id', 'cli_butler', '--bind', 'bascnOther'], tempEnv(null), world({ base }));
-  assert.equal(out.error.code, 'invalid_args');
-  assert.deepEqual(base.state.writes, []);
+  const table = (name, ...columns) => ({ id: `tbl_${name}`, name, fields: columns.map((c) => ({ id: `fld_${c}`, name: c, type: 'text' })), records: [] });
+  // 别人的表格也可能有「运行日志」这类常见表名，或者恰好有张「群档案」
+  for (const tables of [[table('客户')], [table('运行日志', '服务')], [table('群档案', '群名称'), table('运行日志', '运行ID')]]) {
+    const base = fakeBase({ tables });
+    const env = tempEnv(null);
+    const { out } = await runCli(['init', '--app-id', 'cli_butler', '--bind', 'bascnOther'], env, world({ base }));
+    assert.equal(out.error?.code, 'invalid_args');
+    assert.deepEqual(base.state.writes, []);
+    assert.throws(() => config(env), { code: 'ENOENT' });
+  }
 });
 
 test('参数检查：首次缺 --app-id、--create 与 --bind 同时给、授权属于别的应用', async () => {
@@ -116,6 +122,9 @@ test('参数检查：首次缺 --app-id、--create 与 --bind 同时给、授权
   assert.equal(await err('--app-id', 'cli_butler', '--create', '--bind', 'x'), 'invalid_args');
   assert.equal(await err('--app-id', 'cli_other', '--create'), 'auth_required');
   assert.equal(await err('--backstage'), 'not_initialized');
+  for (const argv of [['--bind', ''], ['--bind='], ['--app-id', '', '--create'], ['--create=false']]) {
+    assert.equal(await err('--app-id', 'cli_butler', ...argv), 'invalid_args', argv.join(' '));
+  }
   assert.equal(w.base.state.writes.length, 0);
 });
 
@@ -151,6 +160,33 @@ test('--backstage：没有就建并记住；已有就复用；同名但有别人
   await runCli(['init', '--backstage'], env2, taken);
   assert.equal(config(env2).backstage_chat_id, 'oc_b');
   assert.equal(taken.groups.length, 0);
+});
+
+test('后台群：已知群 ID 先按 ID 查；查询失败不当成不存在；列群按创建时间', async () => {
+  const base = await builtBase();
+  const run = async (state, chats = []) => {
+    const groups = [];
+    const lark = fakeLark((args) => {
+      if (args[1] === 'chats') return state;
+      if (args[1] === '+chat-list') return { chats: args.includes('create_time') ? chats : [] };
+      return args[1] === '+chat-members-list' ? PRIVATE : base.route(args);
+    });
+    const env = tempEnv(sampleConfig({ backstage_chat_id: 'oc_back' }));
+    const botmux = async (args) => {
+      groups.push(args);
+      return { stdout: 'oc_new\n', stderr: '', exitCode: 0 };
+    };
+    const { out } = await runCli(['init', '--backstage'], env, { lark, botmux });
+    return { error: out.error?.code, id: config(env).backstage_chat_id, built: groups.length };
+  };
+  const failed = (code) => new ButlerError('lark_error', 'x', { type: 'api', code });
+  assert.deepEqual(await run({ chat_status: 'normal' }), { error: undefined, id: 'oc_back', built: 0 });
+  assert.deepEqual(await run(new ButlerError('lark_error', '超时')), { error: 'lark_error', id: 'oc_back', built: 0 });
+  assert.deepEqual(await run(failed(232011)), { error: 'shadow_left', id: 'oc_back', built: 0 });
+  for (const gone of [{ chat_status: 'dissolved' }, failed(232006), failed(232009)]) {
+    assert.deepEqual(await run(gone, [{ chat_id: 'oc_other', name: '[管家后台]' }]), { error: undefined, id: 'oc_other', built: 0 });
+    assert.deepEqual(await run(gone), { error: undefined, id: 'oc_new', built: 1 });
+  }
 });
 
 test('createGroup：有群 ID 就算建成；明确失败和不能确定分开', async () => {

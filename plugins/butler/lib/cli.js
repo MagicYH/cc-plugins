@@ -25,7 +25,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
   log --json @<文件>                                                      写运行日志
   todo add | list | show | update                                         管家待办
   mine add | list | update | reopen                                       我的待办
-  report list | done | push                                               要告诉我的事
+  report list | done                                                      要告诉我的事
 
 环境变量：BUTLER_HOME（本机目录，默认 ~/.config/butler）、BUTLER_LARK_BIN（lark-cli 路径）`;
 

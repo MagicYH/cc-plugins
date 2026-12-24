@@ -40,15 +40,32 @@ export async function fetchMessage(run, messageId) {
 }
 
 /**
- * 一条消息的直达链接。先用我的身份取，失败再用 Bot 身份；都取不到、拼不出或消息不在这个群时返回群链接，不抛错。
- * @param {import('./cli.js').Context} ctx
+ * 能断定消息 ID 不对的飞书错误码：
+ * - 99992354「these ids not existed / message_id 不存在」，见开放平台「通用错误码」。
+ * - 230001「参数错误」，见「获取指定消息的内容」；这个请求只有消息 ID 一个参数，所以错的就是它。
+ * 230110 是消息已被删除，说明它存在过，不算在内。
  */
-export async function messageLink(ctx, chatId, messageId) {
+const NO_SUCH_MESSAGE = [99992354, 230001];
+
+/**
+ * 核对一条消息，并取它的直达链接。先用我的身份取，失败再用 Bot 身份。不抛错。
+ * @param {import('./cli.js').Context} ctx
+ * @param {string|null} chatId 消息应该在的群；没有就只核对消息是否存在
+ * @returns {Promise<{problem: string|null, link: string|null, parent_id: string|null}>}
+ *   problem 是能断定的问题：消息不存在，或不在这个群。网络、限频、无权限等查不到结论时为 null，链接退回群链接。
+ */
+export async function checkMessage(ctx, chatId, messageId) {
+  const fallback = chatId ? chatLink(chatId) : null;
+  const result = (problem, item) => ({ problem, link: (item && linkOf(item)) || fallback, parent_id: item?.parent_id || null });
   for (const run of [ctx.lark.user, ctx.lark.bot]) {
     try {
       const item = await fetchMessage(run, messageId);
-      return (item?.chat_id === chatId && linkOf(item)) || chatLink(chatId);
-    } catch { /* 换一个身份，或退回群链接 */ }
+      if (!item) return result(`消息 ${messageId} 不存在`);
+      if (chatId && item.chat_id && item.chat_id !== chatId) return result(`消息 ${messageId} 不在群 ${chatId} 里`);
+      return result(null, item);
+    } catch (e) {
+      if (NO_SUCH_MESSAGE.includes(e.lark?.code)) return result(`消息 ${messageId} 不存在`);
+    }
   }
-  return chatLink(chatId);
+  return result(null);
 }

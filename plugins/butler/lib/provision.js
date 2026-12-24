@@ -55,14 +55,23 @@ export function missingNames(inspected, template) {
   });
 }
 
+/** 是不是本插件建的表格：第一张表和它的首列都在。新建表格时这两样随表格一起建好，后面中断也不受影响。 */
+function isOurs(inspected, template) {
+  const [key, def] = Object.entries(template.tables)[0];
+  const table = inspected.tables[key];
+  return Boolean(table.table_id) && !table.missing.includes(Object.keys(def.fields)[0]);
+}
+
 /**
- * 补齐已有表格里缺的表和列。先检查完所有表，有任何类型冲突就什么都不改。
+ * 补齐已有表格里缺的表和列。先检查完所有表，不是本插件建的（报 invalid_args）或有任何类型冲突，就什么都不改。
  * @returns {Promise<{tables: object|null, added: string[], conflicts: string[]}>} 有冲突时 tables 为 null
  */
 export async function alignBase(run, baseToken, template) {
   const before = await inspectBase(run, baseToken, template);
-  if (Object.values(before.tables).every((t) => !t.table_id)) {
-    throw new ButlerError(ErrorCode.INVALID_ARGS, `这个多维表格里没有「${template.base_name}」的任何一张表，只支持绑定本插件建的表格`);
+  if (!isOurs(before, template)) {
+    const first = Object.values(template.tables)[0];
+    throw new ButlerError(ErrorCode.INVALID_ARGS,
+      `这个多维表格里没有带「${Object.values(first.fields)[0].name}」列的「${first.name}」表，不是本插件建的「${template.base_name}」，没有做任何改动`);
   }
   if (before.conflicts.length) return { tables: null, added: [], conflicts: before.conflicts };
   const added = missingNames(before, template);

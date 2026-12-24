@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fetchAround, fetchSince, messageText } from '../lib/messages.js';
-import { linkOf, messageLink } from '../lib/message-link.js';
+import { ButlerError } from '../lib/errors.js';
+import { checkMessage, linkOf } from '../lib/message-link.js';
 import { fakeLark, flag, memoryTables, runCli, tempEnv } from './helpers.js';
 
 const NOW = Date.UTC(2026, 11, 24, 2, 10);
@@ -84,19 +85,27 @@ test('链接：优先用接口给的；话题和普通消息分别拼；没有�
   assert.equal(linkOf({ chat_id: 'oc_1' }), null);
 });
 
-test('messageLink：我的身份被拒再试 Bot；取不到、拼不出、不在这个群都退回群链接', async () => {
+test('核对消息：不存在、不在这个群能断定；查不到结论时退回群链接', async () => {
   const group = 'https://applink.feishu.cn/client/chat/open?openChatId=oc_1';
-  const link = async (route) => {
+  const check = async (route, chatId = 'oc_1') => {
     const lark = fakeLark(route);
-    return [await messageLink({ lark }, 'oc_1', 'om_1'), lark.calls.map((c) => c.as).join()];
+    const { problem, link } = await checkMessage({ lark }, chatId, 'om_1');
+    return [problem ?? link, lark.calls.map((c) => c.as).join()];
   };
+  const fail = (code) => new ButlerError('lark_error', '失败', { code });
   const item = { message_id: 'om_1', chat_id: 'oc_1', message_position: 5 };
-  assert.deepEqual(await link(() => ({ items: [item] })), [`${group}&position=5`, 'user']);
-  assert.deepEqual(await link((_, as) => (as === 'user' ? new Error('denied') : { items: [item] })), [`${group}&position=5`, 'user,bot']);
-  assert.deepEqual(await link(() => new Error('timeout')), [group, 'user,bot']);
-  assert.equal((await link(() => ({ items: [{ ...item, message_position: null }] })))[0], group);
-  assert.equal((await link(() => ({ items: [{ ...item, chat_id: 'oc_9' }] })))[0], group);
-  assert.equal((await link(() => undefined))[0], group);
+  assert.deepEqual(await check(() => ({ items: [item] })), [`${group}&position=5`, 'user']);
+  assert.deepEqual(await check((_, as) => (as === 'user' ? new Error('denied') : { items: [item] })), [`${group}&position=5`, 'user,bot']);
+  assert.equal((await check(() => ({ items: [{ ...item, message_position: null }] })))[0], group);
+  // 已撤回的算存在
+  assert.equal((await check(() => ({ items: [{ ...item, deleted: true, body: { content: 'This message was recalled' } }] })))[0], `${group}&position=5`);
+  // 超时、不在群里、限频、不可见、已删除：没有结论
+  for (const error of [new Error('timeout'), ...[230002, 230020, 230050, 230110].map(fail)]) assert.deepEqual(await check(() => error), [group, 'user,bot']);
+  for (const code of [99992354, 230001]) assert.deepEqual(await check(() => fail(code)), ['消息 om_1 不存在', 'user']);
+  assert.deepEqual(await check((_, as) => fail(as === 'user' ? 230027 : 99992354)), ['消息 om_1 不存在', 'user,bot']);
+  assert.equal((await check(() => ({ items: [] })))[0], '消息 om_1 不存在');
+  assert.equal((await check(() => ({ items: [{ ...item, chat_id: 'oc_9' }] })))[0], '消息 om_1 不在群 oc_1 里');
+  assert.equal((await check(() => ({ items: [{ ...item, chat_id: 'oc_9' }] }), null))[0], `${group.replace('oc_1', 'oc_9')}&position=5`);
 });
 
 function command(items, row, { api = messagesApi(items) } = {}) {
