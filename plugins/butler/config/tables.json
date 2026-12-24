@@ -1,0 +1,108 @@
+{
+  "base_name": "管家台账",
+  "tables": {
+    "chats": {
+      "name": "群档案",
+      "fields": {
+        "chat_id": { "name": "源群ID", "type": "text" },
+        "chat_name": { "name": "群名称", "type": "text" },
+        "chat_link": { "name": "群链接", "type": "text", "style": { "type": "url" } },
+        "summary": { "name": "群摘要", "type": "text" },
+        "watermark_ms": { "name": "水位线", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "unread": { "name": "待续读", "type": "checkbox" },
+        "butler_in_chat": { "name": "管家在群", "type": "checkbox" },
+        "ignored": { "name": "忽略", "type": "checkbox" },
+        "processed_at": { "name": "最近处理时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "shadows": {
+      "name": "影子群",
+      "fields": {
+        "shadow_chat_id": { "name": "影子群ID", "type": "text" },
+        "name": { "name": "群名", "type": "text" },
+        "purpose": { "name": "用途", "type": "text" },
+        "chat_id": { "name": "绑定源群ID", "type": "text" },
+        "code_dir": { "name": "代码目录", "type": "text" },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "使用中" }, { "name": "已失效" }] },
+        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "updated_at": { "name": "更新时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "todos": {
+      "name": "管家待办",
+      "fields": {
+        "id": { "name": "编号", "type": "text" },
+        "title": { "name": "标题", "type": "text" },
+        "detail": { "name": "详情", "type": "text" },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "待派发" }, { "name": "进行中" }, { "name": "等别人" }, { "name": "等我处理" }, { "name": "已完成" }, { "name": "已取消" }] },
+        "source": { "name": "来源类型", "type": "select", "multiple": false, "options": [{ "name": "群消息" }, { "name": "我直接派的" }] },
+        "owner_basis": { "name": "归属依据", "type": "select", "multiple": false, "options": [{ "name": "@我请求" }, { "name": "点名请求" }, { "name": "我的承诺" }, { "name": "等我决策" }, { "name": "我在源群交办" }] },
+        "chat_id": { "name": "源群ID", "type": "text" },
+        "chat_name": { "name": "群名称", "type": "text" },
+        "message_ids": { "name": "来源消息ID", "type": "text" },
+        "link": { "name": "来源链接", "type": "text", "style": { "type": "url" } },
+        "evidence": { "name": "原文证据", "type": "text" },
+        "proposer": { "name": "提出人", "type": "text" },
+        "due": { "name": "截止时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "place": { "name": "处理位置", "type": "select", "multiple": false, "options": [{ "name": "源群" }, { "name": "影子群" }] },
+        "work_chat_id": { "name": "办事群ID", "type": "text" },
+        "dispatch_count": { "name": "派发次数", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "dispatched_at": { "name": "派发时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "progress": { "name": "进展", "type": "text" },
+        "decision": { "name": "我的决定", "type": "text" },
+        "mine_id": { "name": "我的待办编号", "type": "text" },
+        "review_at": { "name": "复查时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "review_count": { "name": "复查次数", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "result": { "name": "结果", "type": "text" },
+        "close_evidence": { "name": "关闭依据", "type": "text" },
+        "closed_reported_at": { "name": "结束汇报时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "updated_at": { "name": "更新时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "mine": {
+      "name": "我的待办",
+      "fields": {
+        "id": { "name": "编号", "type": "text" },
+        "title": { "name": "标题", "type": "text" },
+        "kind": { "name": "类型", "type": "select", "multiple": false, "options": [{ "name": "待回复" }, { "name": "待决定" }, { "name": "亲自办" }] },
+        "status": { "name": "状态", "type": "select", "multiple": false, "options": [{ "name": "待处理" }, { "name": "已完成" }, { "name": "已取消" }] },
+        "from_todo": { "name": "管家待办编号", "type": "text" },
+        "reason": { "name": "转交原因", "type": "text" },
+        "draft": { "name": "拟好的回复", "type": "text" },
+        "options": { "name": "选项与推荐", "type": "text" },
+        "after_done": { "name": "办完后", "type": "select", "multiple": false, "options": [{ "name": "完成" }, { "name": "等别人" }] },
+        "review_at": { "name": "复查时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "source": { "name": "来源类型", "type": "select", "multiple": false, "options": [{ "name": "群消息" }, { "name": "我直接派的" }] },
+        "chat_id": { "name": "源群ID", "type": "text" },
+        "chat_name": { "name": "群名称", "type": "text" },
+        "owner_basis": { "name": "归属依据", "type": "select", "multiple": false, "options": [{ "name": "@我请求" }, { "name": "点名请求" }, { "name": "我的承诺" }, { "name": "等我决策" }, { "name": "我在源群交办" }] },
+        "message_ids": { "name": "来源消息ID", "type": "text" },
+        "link": { "name": "来源链接", "type": "text", "style": { "type": "url" } },
+        "evidence": { "name": "原文证据", "type": "text" },
+        "due": { "name": "截止时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "result": { "name": "处理结果", "type": "text" },
+        "close_evidence": { "name": "关闭依据", "type": "text" },
+        "reported_at": { "name": "汇报时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "closed_reported_at": { "name": "结束汇报时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "created_at": { "name": "创建时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "updated_at": { "name": "更新时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } }
+      }
+    },
+    "runs": {
+      "name": "运行日志",
+      "fields": {
+        "run_id": { "name": "运行ID", "type": "text" },
+        "kind": { "name": "类型", "type": "select", "multiple": false, "options": [{ "name": "扫描" }, { "name": "巡检" }] },
+        "started_at": { "name": "开始时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "finished_at": { "name": "结束时间", "type": "datetime", "style": { "format": "yyyy/MM/dd HH:mm" } },
+        "chats": { "name": "群数", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "messages": { "name": "消息数", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "todos_added": { "name": "新增管家待办", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "mine_added": { "name": "新增我的待办", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "closed": { "name": "关闭数", "type": "number", "style": { "type": "plain", "precision": 0 } },
+        "errors": { "name": "错误", "type": "text" }
+      }
+    }
+  }
+}

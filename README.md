@@ -118,6 +118,14 @@ cc-plugins/
 - 首次使用：`feishu-inbox init` 复用已有表格（本地配置、环境变量 `FEISHU_INBOX_BASE` 或同名表格），都没有时按模板新建，配置写入 `~/.config/feishu-inbox/config.json`；已有历史表格时让 Claude 按 `feishu-inbox-setup` 技能帮你绑定。
 - 运行：对 Claude 说"跑一下群消息助理"（`feishu-inbox-run` 技能）；可单独使用扫描、总结、抽取待办三个技能，或用 `feishu-inbox todo add` 直接创建待办。
 
+### 数字人管家（butler 插件）
+
+装在一个跑在 botmux 上的管家 Bot 里，定时以用户本人身份扫群，把该我做的事和每个群的摘要写进多维表格「管家台账」，在单聊里通知。目前是第一阶段：只找事、记待办和提醒，不替我办事。详见 [plugins/butler/README.md](plugins/butler/README.md)，设计见 [docs/butler-design.md](docs/butler-design.md)。
+
+- 安装：`/plugin install butler@cc-plugins`，另需 botmux 和 lark-cli（权限见插件 README）。
+- 首次使用：在管家单聊里说「初始化管家」（`butler-setup` 技能）。
+- 不要和 feishu-inbox 同时定时跑，否则同一件事会记两遍。
+
 ### 写技术文档（toolkit 插件的 tech-doc 技能）
 
 toolkit 放与 botmux 无关的通用插件。tech-doc 技能按"结论先行 → 整体思路和流程图 → 分情况处理 → 关键代码"的顺序写设计方案和模块说明，要求配图、用真实例子、写明未验证项。写完后交给 doc-reviewer subagent 审阅，按"必须改 / 建议改"返回问题清单，改完再审，最多 3 轮；3 轮仍未通过时交付并列出未解决的问题。
