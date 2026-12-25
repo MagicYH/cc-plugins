@@ -42,6 +42,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
  * @property {import('./lark.js').Lark|null} lark config 为 null 时也为 null
  * @property {(appId: string) => import('./lark.js').Lark} createLark
  * @property {ReturnType<typeof createTables>|null} tables 表格仓库，Bot 身份；config 为 null 时也为 null
+ * @property {string[]} groupErrors 群组列写不进去的说明，由 tables 追加
  * @property {ReturnType<typeof createState>} state
  * @property {ReturnType<typeof createBotmux>} botmux
  * @property {(name: string, fn: () => any) => Promise<any>} withLock 持有 <本机目录>/<name>.lock 执行 fn，可重入
@@ -72,6 +73,7 @@ export function buildContext(command, env, deps = {}) {
     tables: null,
     state: createState(home, withWriteLock),
     botmux: deps.botmux ?? createBotmux(env),
+    groupErrors: [],
     withLock: lock,
     withWriteLock,
   };
@@ -83,7 +85,9 @@ export function buildContext(command, env, deps = {}) {
   }
   ctx.settings = mergeSettings(ctx.config.settings);
   ctx.lark = ctx.createLark(ctx.config.app_id);
-  ctx.tables = deps.tables ?? createTables(ctx.lark.bot, ctx.config, template, withWriteLock);
+  ctx.tables = deps.tables ?? createTables(ctx.lark.bot, ctx.config, template, withWriteLock, {
+    onGroupError: (message) => ctx.groupErrors.push(message),
+  });
   return ctx;
 }
 

@@ -3,7 +3,7 @@
 // 状态在 FAKE_LARK_STATE 指向的 JSON 文件里：{chats: {user, bot}, messages: {群ID: [...]}, tables, fail, calls}。
 // fail 是正则文本，命中「身份 命令行」的调用返回错误；failAuth 为 true 时返回授权过期。
 import { readFileSync, writeFileSync } from 'node:fs';
-import { fakeMessages, flag } from './helpers.js';
+import { fakeMessages, fakeMute, flag, isMuteCall } from './helpers.js';
 
 const args = process.argv.slice(2);
 const path = process.env.FAKE_LARK_STATE;
@@ -44,6 +44,7 @@ function messages() {
 function data() {
   if (args[0] === 'base') return records();
   if (args[1] === '+chat-list') return { chats: state.chats[as], has_more: false };
+  if (isMuteCall(args)) return fakeMute(args, state);
   if (args[1] === '+chat-members-list') return { users: [{ member_id: 'ou_a', name: '李强' }], bots: [] };
   if (args[2] === '/open-apis/bot/v3/info') return { open_id: 'ou_butler' };
   if (args[2] === '/open-apis/im/v1/messages') return messages();

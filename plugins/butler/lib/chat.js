@@ -46,12 +46,42 @@ export async function chatState(run, chatId) {
 
 /**
  * 列出当前身份所在的全部群（不含单聊）。没有列全时抛错，不返回残缺的名单。
- * @param {'active_time'|'create_time'} [sort] active_time 是活跃的在前，但翻页期间有群变活跃会漏群；要名单完整时用 create_time
+ * 按创建时间排：按活跃时间翻页时有群变活跃会漏群。我所在的群可能有几千个，那种情况用 activeChats。
  */
-export async function listChats(run, sort = 'active_time') {
-  const data = await run(['im', '+chat-list', '--sort', sort, '--page-size', '100', '--page-all', '--page-limit', '1000']);
+export async function listChats(run) {
+  const data = await run(['im', '+chat-list', '--sort', 'create_time', '--page-size', '100', '--page-all', '--page-limit', '1000']);
   if (data?.has_more) throw new ButlerError(ErrorCode.LARK_ERROR, '群列表没有列全');
   return data?.chats ?? [];
+}
+
+/**
+ * 我所在的群，按活跃时间倒序，一页最多 100 个。
+ * @returns {Promise<{chats: object[], next: string|null}>} next 是下一页的翻页标记，没有下一页时为 null
+ */
+export async function activeChats(run, pageToken) {
+  const data = await run(['im', '+chat-list', '--sort', 'active_time', '--page-size', '100', ...(pageToken ? ['--page-token', pageToken] : [])]);
+  if (data?.has_more && !data.page_token) throw new ButlerError(ErrorCode.LARK_ERROR, '群列表没有列全：还有下一页，但没有翻页标记');
+  return { chats: data?.chats ?? [], next: data?.has_more ? data.page_token : null };
+}
+
+const MUTE_BATCH = 100;
+
+/**
+ * 查我对哪些群设了免打扰。接口取自 lark-cli 1.0.101 源码 shortcuts/im/mute_filter.go，每次最多 100 个群。
+ * 不用 `+chat-list --exclude-muted`：它把查不到状态的群也当成没有免打扰。
+ * 查询失败时抛错，调用方不能当成没有免打扰。
+ * @returns {Promise<Map<string, boolean>>} 群 ID → 是否免打扰；查不到状态的群（我已不在里面等）不在其中
+ */
+export async function muteStates(run, chatIds) {
+  const muted = new Map();
+  for (let i = 0; i < chatIds.length; i += MUTE_BATCH) {
+    const body = JSON.stringify({ chat_ids: chatIds.slice(i, i + MUTE_BATCH) });
+    const data = await run(['api', 'POST', '/open-apis/im/v1/chat_user_setting/batch_get_mute_status', '--data', body]);
+    for (const item of data?.items ?? []) {
+      if (typeof item.is_muted === 'boolean') muted.set(item.chat_id, item.is_muted);
+    }
+  }
+  return muted;
 }
 
 /**

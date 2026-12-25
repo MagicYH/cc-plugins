@@ -40,7 +40,7 @@ async function loggedErrors(ctx, now) {
   const errors = runs.flatMap((row) => parseErrors(row.errors).map((e) => ({ ...e, day: formatDay(row.started_at) })));
   const chatIds = [...new Set(errors.map((e) => e.chat_id).filter(Boolean))];
   const chats = chatIds.length
-    ? await ctx.tables.chats.list({ logic: 'or', conditions: chatIds.map((id) => ['chat_id', '==', id]) })
+    ? await ctx.tables.chats.listIn('chat_id', chatIds)
     : [];
   return errors.map(({ code, chat_id: chatId, message, day }) => {
     const name = chats.find((c) => c.chat_id === chatId)?.chat_name;
@@ -69,7 +69,7 @@ async function scanErrors(ctx, now) {
 /** 编号 → 管家待办。 */
 async function todosById(ctx, ids) {
   const unique = [...new Set(ids.filter(Boolean))];
-  const rows = unique.length ? await ctx.tables.todos.list({ logic: 'or', conditions: unique.map((id) => ['id', '==', id]) }) : [];
+  const rows = unique.length ? await ctx.tables.todos.listIn('id', unique) : [];
   return new Map(rows.map((row) => [row.id, row]));
 }
 

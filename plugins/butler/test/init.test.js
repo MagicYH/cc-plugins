@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadTemplate } from '../lib/config.js';
 import { ButlerError } from '../lib/errors.js';
@@ -204,4 +204,40 @@ test('createGroup：有群 ID 就算建成；明确失败和不能确定分开',
     { stderr: '建群失败: timeout of 30000ms exceeded' },
     { stderr: '建群失败: Request failed with status code 502' },
   ]) await assert.rejects(make(r), { code: 'shadow_unknown' });
+});
+
+test('0.1 建的表格没有群组列：命令照常能用；自检提示补列，--create 只补列，不动旧的群链接列和已有内容', async () => {
+  const removed = [];
+  const base = await builtBase((tables) => {
+    for (const t of Object.values(tables)) {
+      const [kept, gone] = [t.fields.filter((f) => f.type !== 'group_chat'), t.fields.filter((f) => f.type === 'group_chat')];
+      removed.push(...gone);
+      t.fields = kept;
+    }
+    tables.chats.fields.push({ id: 'fldLink', name: '群链接', type: 'text' });
+    tables.chats.records.push({ id: 'recOld', cells: { [tables.chats.fields[0].id]: 'oc_1', fldLink: '[a](https://a)' } });
+  });
+  assert.equal(removed.length, 6);
+  const env = tempEnv(null, P2P);
+  const lark = fakeLark(base.route);
+  const url = `https://x.feishu.cn/base/${base.state.base}`;
+  await runCli(['init', '--app-id', 'cli_butler', '--bind', url], env, { lark });
+  // 换成升级前的配置和表格：没有群组列
+  const old = config(env);
+  for (const [key, def] of Object.entries(template.tables)) {
+    for (const [name, field] of Object.entries(def.fields)) if (field.mirror) delete old.tables[key].fields[name];
+  }
+  writeFileSync(join(env.BUTLER_HOME, 'config.json'), JSON.stringify(old));
+  for (const t of base.state.tables) t.fields = t.fields.filter((f) => f.type !== 'group_chat');
+  base.state.writes.length = 0;
+
+  assert.equal((await runCli(['chat', 'set', 'oc_1', '--ignore', 'true'], env, { lark })).out.ok, true);
+  const check = (await runCli(['init'], env, { lark })).out.data.checks.find((c) => c.name === 'tables');
+  assert.match(check.hint, /缺 群档案\.群组.*butler init --create/);
+  const { out } = await runCli(['init', '--create'], env, { lark });
+  assert.deepEqual([out.data.action, out.data.added.sort()], ['reused', ['影子群.影子群', '影子群.绑定源群', '我的待办.源群', '管家待办.办事群', '管家待办.源群', '群档案.群组']]);
+  assert.ok(!base.state.writes.includes('+table-create'));
+  assert.ok(lark.calls.every((c) => !c.args.some((a) => a.includes('mirror'))));
+  const { chats } = Object.fromEntries(Object.entries(template.tables).map(([k, d]) => [k, base.state.tables.find((t) => t.name === d.name)]));
+  assert.equal(chats.records[0].cells.fldLink, '[a](https://a)');
 });

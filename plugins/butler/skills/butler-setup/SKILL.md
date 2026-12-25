@@ -30,6 +30,7 @@ butler init
 ```
 
 - 成功（`action` 为 `checked`）：已经配置过。逐项看 `checks`，再核对第 2、5、6、7 步，只补缺的。
+  - `tables` 说缺「群档案.群组」这类列：表格是旧版本建的。执行 `butler init --create` 补列，不会另建表格，也不用重走第 3 步；返回 `reused`，`added` 是补上的列。缺授权时先做第 2 步。
 - `not_initialized`，看 `message`：
   - 「找不到配置」：没有配置过，从第 2 步做起。
   - 「配置 … 缺少」，缺的里面没有 `base_token`：上次建到一半。先做第 2 步，再跳过第 3 步，执行第 4 步的新建命令，它会接着补齐，返回 `reused`，不会再建一个。
@@ -49,7 +50,7 @@ botmux auth request --scope "$SCOPES" --json
 
 | 用途 | 权限 |
 | --- | --- |
-| 列群、查群名、按群名搜群 | `im:chat:read` |
+| 列群、查群名、查免打扰、按群名搜群 | `im:chat:read` |
 | 读群成员，显示发送人名字 | `im:chat.members:read` |
 | 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user` |
 | 新建表格 | `base:app:create`、`base:table:update`、`base:table:delete`（只用来删新表格自带的空表） |
@@ -141,6 +142,7 @@ botmux schedule add "40 9,10,11,12,13,14,15,16,17,18,19 * * *" "【管家巡检�
 - 表格链接。
 - 下一次扫描和巡检的时间。想现在就试，可以在后台群说「按 butler-scan 技能执行一轮」，跑完后在单聊说「现在巡检一次」。
 - 第一阶段只负责找事、记待办和提醒，不会替他办事。
+- 设了免打扰的群不会扫，包括里面 @他 的消息。
 - 哪些群的内容不适合交给模型处理，现在就说，用 butler-route 技能的「忽略群」设好再等第一次扫描。
 
 ## 错误处理

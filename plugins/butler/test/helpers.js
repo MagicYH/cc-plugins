@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { loadTemplate } from '../lib/config.js';
-import { normalizeRow, normalizeWhere } from '../lib/table.js';
+import { mirrorGroups, normalizeRow, normalizeWhere } from '../lib/table.js';
 import { main } from '../lib/cli.js';
 import { formatDay, parseTime } from '../lib/time.js';
 
@@ -91,7 +91,8 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
     const rows = [];
     const empty = Object.fromEntries(Object.entries(def.fields).map(([f, d]) => [f, d.type === 'checkbox' ? false : null]));
     const insert = (values) => {
-      const row = { record_id: `rec${next++}`, ...empty, ...normalizeRow(def, values) };
+      const cells = normalizeRow(def, values);
+      const row = { record_id: `rec${next++}`, ...empty, ...cells, ...mirrorGroups(def, cells) };
       rows.push(row);
       return row.record_id;
     };
@@ -107,6 +108,7 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
         }
         return found.slice(0, limit).map((r) => ({ ...r }));
       },
+      listIn: (f, values) => table.list({ logic: 'or', conditions: [...new Set(values)].map((v) => [f, '==', v]) }),
       async create(values) {
         onWrite(key, 'create', values);
         return insert(values);
@@ -120,7 +122,8 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
         onWrite(key, 'update', values);
         const row = rows.find((r) => r.record_id === recordId);
         if (!row) throw new Error(`没有记录 ${recordId}`);
-        Object.assign(row, normalizeRow(def, values));
+        const cells = normalizeRow(def, values);
+        Object.assign(row, cells, mirrorGroups(def, cells, row));
       },
       async updateMany(updates) {
         for (const { record_id: id, ...values } of updates) await table.update(id, values);
@@ -159,6 +162,18 @@ export async function runCli(argv, env, deps) {
     return { code, out: text };
   }
 }
+
+/** 查免打扰的接口：muted 是免打扰的群，left 是我已不在的群。 */
+export function fakeMute(args, { muted = [], left = [] } = {}) {
+  const { chat_ids: ids } = JSON.parse(flag(args, '--data'));
+  if (!ids.length || ids.length > 100) throw new Error(`一次查 ${ids.length} 个群`);
+  return {
+    items: ids.filter((id) => !left.includes(id)).map((id) => ({ chat_id: id, is_muted: muted.includes(id) })),
+    invalid_id_list: ids.filter((id) => left.includes(id)).map((id) => ({ id, msg: 'user is not in the chat' })),
+  };
+}
+
+export const isMuteCall = (args) => args[2] === '/open-apis/im/v1/chat_user_setting/batch_get_mute_status';
 
 /** 读群消息的原始接口：按秒筛选、排序和分页。messages 是一个群的原始消息，params 是 --params 的内容。 */
 export function fakeMessages(messages, params) {

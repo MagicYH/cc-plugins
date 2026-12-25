@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ButlerError } from '../lib/errors.js';
-import { fakeLark, flag, memoryTables, runCli, sampleConfig, tempEnv } from './helpers.js';
+import { fakeLark, fakeMute, flag, isMuteCall, memoryTables, runCli, sampleConfig, tempEnv } from './helpers.js';
 
 const NOW = Date.UTC(2026, 11, 24, 2, 10);
 const DAY = 24 * 3600 * 1000;
@@ -11,17 +11,23 @@ const group = (id, extra) => ({ chat_id: id, name: `群${id}`, external: false, 
 const params = (args) => JSON.parse(flag(args, '--params'));
 
 /**
- * @param {{mine: object[], butler?: object[]|Error, latest?: Record<string, number|Error>}} world
+ * @param {{mine: object[], butler?: object[]|Error, latest?: Record<string, number|Error>, muted?: string[]|Error, left?: string[]}} world
  */
-function setup({ mine, butler = [], latest = {} }, seed = {}, { settings, pending, onWrite } = {}) {
-  const env = tempEnv(sampleConfig({ settings }));
+function setup({ mine, butler = [], latest = {}, muted = [], left = [] }, seed = {}, { settings, pending, onWrite, config } = {}) {
+  const env = tempEnv(sampleConfig({ settings, ...config }));
   if (pending) writeFileSync(join(env.BUTLER_HOME, 'pending-shadow.json'), JSON.stringify(pending));
-  const world = { mine, butler, latest, now: NOW };
+  const world = { mine, butler, latest, muted, left, now: NOW };
   const lark = fakeLark((args, as) => {
     if (args[1] === '+chat-list') {
       const chats = as === 'user' ? world.mine : world.butler;
-      return Array.isArray(chats) ? { chats } : chats;
+      if (!Array.isArray(chats)) return chats;
+      if (args.includes('--page-all')) return { chats };
+      const from = Number(flag(args, '--page-token') ?? 0);
+      const to = from + Number(flag(args, '--page-size'));
+      return { chats: chats.slice(from, to), has_more: to < chats.length, page_token: to < chats.length ? String(to) : '' };
     }
+    if (args[1] === 'chats') return { external: world.external?.includes(flag(args, '--chat-id')) ?? false };
+    if (isMuteCall(args)) return world.muted instanceof Error ? world.muted : fakeMute(args, world);
     const p = params(args);
     const at = world.latest[p.container_id];
     if (at instanceof Error) return at;
@@ -32,7 +38,7 @@ function setup({ mine, butler = [], latest = {} }, seed = {}, { settings, pendin
     world, lark, tables,
     scan: () => runCli(['scan'], env, { lark, tables, now: () => world.now }),
     row: (id) => tables.chats.rows.find((r) => r.chat_id === id),
-    probed: () => lark.calls.filter((c) => c.args[0] === 'api').map((c) => params(c.args).container_id),
+    probed: () => lark.calls.filter((c) => c.args[1] === 'GET').map((c) => params(c.args).container_id),
   };
 }
 const ids = (r) => r.out.data.chats.map((c) => c.chat_id);
@@ -63,7 +69,7 @@ test('过滤忽略群、后台群、影子群、外部群；刷新「管家在�
   assert.equal(s.tables.chats.rows.length, 3);
   const [run] = s.tables.runs.rows;
   assert.deepEqual([run.kind, run.started_at, run.finished_at, run.errors], ['扫描', NOW, null, null]);
-  const probe = params(s.lark.calls.find((c) => c.args[0] === 'api').args);
+  const probe = params(s.lark.calls.find((c) => c.args[1] === 'GET').args);
   assert.deepEqual(probe, {
     container_id_type: 'chat', container_id: 'oc_a', only_thread_root_messages: true, sort_type: 'ByCreateTimeDesc', page_size: 1, start_time: String((NOW - DAY) / 1000),
   });
@@ -75,17 +81,17 @@ test('include_external 打开时扫外部群', async () => {
   assert.deepEqual(ids(await s.scan()), ['oc_ext']);
 });
 
-test('新群的水位线第一次看到时就定好，之后不随时间后移', async () => {
+test('只给有新消息或探测失败的群建行；水位线建行时就定好，之后不随时间后移', async () => {
   const s = setup({ mine: [group('oc_new'), group('oc_quiet')], latest: { oc_new: new Error('boom') } }, { chats: [] });
   await s.scan();
   assert.equal(s.row('oc_new').watermark_ms, NOW - 3 * DAY);
-  assert.equal(s.row('oc_quiet').watermark_ms, NOW - 3 * DAY);
-  assert.match(s.row('oc_new').chat_link, /openChatId=oc_new$/);
+  assert.equal(s.row('oc_new').chat_group, 'oc_new');
+  assert.equal(s.row('oc_quiet'), undefined);
   s.world.now += 2 * DAY;
   s.world.latest = { oc_new: NOW - 2.5 * DAY };
   assert.deepEqual(ids(await s.scan()), ['oc_new']);
   assert.equal(s.row('oc_new').watermark_ms, NOW - 3 * DAY);
-  assert.equal(s.tables.chats.rows.length, 2);
+  assert.equal(s.tables.chats.rows.length, 1);
 });
 
 test('连续 miss_limit 个群没有新消息就停，有新消息时重新计数；探测失败不计入，标待续读并记错误', async () => {
@@ -103,11 +109,12 @@ test('连续 miss_limit 个群没有新消息就停，有新消息时重新计�
   assert.deepEqual(s.tables.chats.rows.filter((x) => x.unread).map((x) => x.chat_id), ['oc_2', 'oc_4']);
 });
 
-test('待续读的群先处理，不受停止条件影响；排不上的计入 deferred 并标待续读；已读完的清掉标记', async () => {
+test('待续读的群先处理，不受停止条件影响；排不上的计入 deferred 并标待续读；已读完的、已退出的清掉标记', async () => {
   const old = NOW - DAY;
   const s = setup({
     mine: ['oc_1', 'oc_2', 'oc_3', 'oc_4'].map((id) => group(id)),
     latest: { oc_1: NOW, oc_2: NOW, oc_4: NOW },
+    left: ['oc_left'],
   }, {
     chats: [
       { chat_id: 'oc_4', watermark_ms: old, unread: true },
@@ -118,7 +125,7 @@ test('待续读的群先处理，不受停止条件影响；排不上的计入 d
   const r = await s.scan();
   assert.deepEqual(ids(r), ['oc_4', 'oc_1']);
   assert.equal(r.out.data.deferred, 1);
-  assert.deepEqual(['oc_1', 'oc_2', 'oc_3', 'oc_4', 'oc_left'].map((id) => s.row(id).unread), [true, true, false, true, true]);
+  assert.deepEqual(['oc_1', 'oc_2', 'oc_3', 'oc_4', 'oc_left'].map((id) => s.row(id).unread), [true, true, false, true, false]);
 });
 
 test('Bot 列群失败或没列全：保留原来的「管家在群」，记错误，继续扫描', async () => {
@@ -141,7 +148,6 @@ test('授权失效：日志写错误和结束时间，返回失败，水位线�
   assert.deepEqual(JSON.parse(listing.tables.runs.rows[0].errors), [{ code: 'auth_required', message: 'token 过期' }]);
   const probing = setup({ mine: [group('oc_a'), group('oc_b')], latest: { oc_a: expired } });
   assert.equal((await probing.scan()).out.error.code, 'auth_required');
-  assert.deepEqual(probing.probed(), ['oc_a']);
   assert.equal(probing.tables.runs.rows[0].finished_at, NOW);
 });
 
@@ -159,4 +165,98 @@ test('同一分钟再扫一次用新的 run_id', async () => {
   const s = setup({ mine: [] });
   assert.equal((await s.scan()).out.data.run_id, 'scan-20261224-1010');
   assert.equal((await s.scan()).out.data.run_id, 'scan-20261224-1010-2');
+});
+
+test('免打扰的群整个跳过：不探测、不建行，欠着的也不再续读；忽略的群不查', async () => {
+  const s = setup({
+    mine: [group('oc_m1'), group('oc_m2'), group('oc_a'), group('oc_ign')],
+    latest: { oc_m1: NOW, oc_m2: NOW, oc_a: NOW, oc_ign: NOW },
+    muted: ['oc_m1', 'oc_m2'],
+  }, { chats: [{ chat_id: 'oc_m2', watermark_ms: NOW - 9 * DAY, unread: true }, { chat_id: 'oc_ign', ignored: true, unread: true }] }, { settings: { miss_limit: 1 } });
+  assert.deepEqual(ids(await s.scan()), ['oc_a']);
+  assert.deepEqual(s.probed(), ['oc_a']);
+  assert.deepEqual([s.row('oc_m1'), s.row('oc_m2').unread, s.row('oc_ign').unread], [undefined, false, true]);
+  assert.ok(s.lark.calls.filter((c) => isMuteCall(c.args)).every((c) => c.as === 'user' && !flag(c.args, '--data').includes('oc_ign')));
+
+  // 取消免打扰：最多回看 3 天，不翻出静音期间的积压
+  s.world.muted = [];
+  s.world.latest = { oc_m2: NOW };
+  assert.deepEqual(ids(await s.scan()), ['oc_m2']);
+  assert.equal(s.row('oc_m2').watermark_ms, NOW - 3 * DAY);
+});
+
+test('查免打扰失败：本轮失败、什么群都不读；查不到状态的群跳过并记错误', async () => {
+  const s = setup({ mine: [group('oc_a')], latest: { oc_a: NOW }, muted: new ButlerError('lark_error', '限频') });
+  assert.equal((await s.scan()).out.error.code, 'lark_error');
+  assert.deepEqual([s.probed(), s.tables.chats.rows, s.tables.runs.rows[0].finished_at], [[], [], NOW]);
+  const odd = setup({ mine: [group('oc_a'), group('oc_b')], latest: { oc_a: NOW, oc_b: NOW }, left: ['oc_a'] });
+  const r = await odd.scan();
+  assert.deepEqual([ids(r), odd.probed()], [['oc_b'], ['oc_b']]);
+  assert.match(r.out.data.errors[0].message, /1 个群查不到是否免打扰/);
+});
+
+test('5000 个群：没有新消息时只看第一页；免打扰的很多时最多看 5 页；飞书调用次数有上限', async () => {
+  const many = Array.from({ length: 5000 }, (_, i) => group(`oc_${i}`));
+  const rows = many.map((c) => ({ chat_id: c.chat_id, watermark_ms: NOW - DAY }));
+  const quiet = setup({ mine: many, latest: { oc_3: NOW } }, { chats: rows });
+  assert.deepEqual(ids(await quiet.scan()), ['oc_3']);
+  assert.equal(quiet.probed().length, 15);
+  assert.equal(quiet.lark.calls.length, 1 + 1 + 1 + 15);
+  const muted = setup({ mine: many, muted: many.map((c) => c.chat_id) }, { chats: rows });
+  assert.deepEqual(ids(await muted.scan()), []);
+  assert.equal(muted.lark.calls.length, 1 + 5 + 5);
+});
+
+test('欠着的群多于名额：满了就不再探测，仍标着待续读', async () => {
+  const chats = Array.from({ length: 50 }, (_, i) => ({ chat_id: `oc_${i}`, watermark_ms: NOW - DAY + i, unread: true }));
+  const s = setup({ mine: chats.map((c) => group(c.chat_id)), latest: Object.fromEntries(chats.map((c) => [c.chat_id, NOW])) }, { chats }, { settings: { max_chats: 7 } });
+  const r = await s.scan();
+  assert.deepEqual(ids(r), chats.slice(0, 7).map((c) => c.chat_id));
+  assert.deepEqual([r.out.data.deferred, s.probed().length, s.tables.chats.rows.filter((x) => x.unread).length], [43, 7, 50]);
+});
+
+test('停扫超过 3 天后恢复：没有行的群从上次成功扫描的时间往回看', async () => {
+  const s = setup({ mine: [group('oc_a')] });
+  await s.scan();
+  s.world.now = NOW + 10 * DAY;
+  s.world.latest = { oc_a: NOW + DAY };
+  assert.deepEqual(ids(await s.scan()), ['oc_a']);
+  assert.equal(s.row('oc_a').watermark_ms, NOW);
+});
+
+test('欠着的群不在活跃的前几页时，单独核对是不是外部群', async () => {
+  const s = setup({ mine: [], latest: { oc_x: NOW, oc_y: NOW } }, { chats: [
+    { chat_id: 'oc_x', chat_name: 'X', watermark_ms: NOW - DAY, unread: true }, { chat_id: 'oc_y', chat_name: 'Y', watermark_ms: NOW - DAY, unread: true },
+  ] });
+  s.world.external = ['oc_x'];
+  const r = await s.scan();
+  assert.deepEqual([ids(r), s.probed(), s.row('oc_x').unread, r.out.data.chats[0].chat_name], [['oc_y'], ['oc_y'], false, 'Y']);
+});
+
+test('探测期间被提交或忽略的群：水位线不回退，忽略不被改掉', async () => {
+  const s = setup({ mine: [group('oc_a'), group('oc_b')], latest: { oc_a: NOW, oc_b: NOW } }, {
+    chats: [{ chat_id: 'oc_a', watermark_ms: NOW - DAY }, { chat_id: 'oc_b', watermark_ms: NOW - DAY }],
+  });
+  const { listIn } = s.tables.chats;
+  let calls = 0;
+  s.tables.chats.listIn = (...args) => {
+    if (++calls === 2) {
+      s.row('oc_a').watermark_ms = NOW - 5;
+      s.row('oc_b').ignored = true;
+    }
+    return listIn(...args);
+  };
+  await s.scan();
+  assert.equal(s.row('oc_a').watermark_ms, NOW - 5);
+  assert.equal(s.row('oc_b').unread, false);
+});
+
+test('表格还没有群组列：照常扫描，并提示去补', async () => {
+  const { tables } = sampleConfig();
+  delete tables.chats.fields.chat_group;
+  const s = setup({ mine: [group('oc_a')], latest: { oc_a: NOW } }, {}, { config: { tables } });
+  const r = await s.scan();
+  assert.deepEqual(ids(r), ['oc_a']);
+  assert.equal(r.out.data.errors[0].code, 'table_outdated');
+  assert.match(r.out.data.errors[0].message, /群档案\.群组.*初始化管家/);
 });

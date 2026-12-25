@@ -2,7 +2,7 @@
 
 import { ButlerError, ErrorCode } from '../errors.js';
 import { checkFlags, requireFlag, requirePositional } from '../args.js';
-import { chatInfo, chatLink, requireChatId } from '../chat.js';
+import { chatInfo, requireChatId } from '../chat.js';
 
 export async function run(ctx, positionals, flags) {
   if (positionals[0] !== 'set') throw new ButlerError(ErrorCode.INVALID_ARGS, '用法：chat set <群ID> --ignore true|false');
@@ -20,7 +20,7 @@ export async function run(ctx, positionals, flags) {
       return;
     }
     const { name } = await chatInfo(ctx.lark.user, chatId);
-    if (ignored) await ctx.tables.chats.create({ chat_id: chatId, chat_name: name, chat_link: chatLink(chatId), ignored });
+    if (ignored) await ctx.tables.chats.create({ chat_id: chatId, chat_name: name, ignored });
   });
   return { chat_id: chatId, ignored };
 }

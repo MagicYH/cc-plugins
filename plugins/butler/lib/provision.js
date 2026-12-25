@@ -10,6 +10,9 @@
 
 import { ButlerError, ErrorCode } from './errors.js';
 
+/** 模板里的列 → 飞书的字段定义；mirror 只给本插件看。 */
+const fieldJson = ({ mirror, ...def }) => def;
+
 /** 从多维表格链接或 token 里取 base token。 */
 export function parseBaseToken(input) {
   const m = /\/base\/([A-Za-z0-9]+)/.exec(input);
@@ -78,7 +81,7 @@ export async function alignBase(run, baseToken, template) {
   for (const [key, t] of Object.entries(before.tables)) {
     if (!t.missing.length) continue;
     const def = template.tables[key];
-    const fields = JSON.stringify(t.missing.map((name) => def.fields[name]));
+    const fields = JSON.stringify(t.missing.map((name) => fieldJson(def.fields[name])));
     await run(t.table_id
       ? ['base', '+field-create', '--base-token', baseToken, '--table-id', t.table_id, '--json', fields]
       : ['base', '+table-create', '--base-token', baseToken, '--name', def.name, '--fields', fields]);
@@ -97,7 +100,7 @@ export async function createBase(run, template) {
   const first = Object.values(template.tables)[0];
   const data = await run([
     'base', '+base-create', '--name', template.base_name, '--time-zone', 'Asia/Shanghai',
-    '--table-name', first.name, '--fields', JSON.stringify(Object.values(first.fields)),
+    '--table-name', first.name, '--fields', JSON.stringify(Object.values(first.fields).map(fieldJson)),
   ]);
   const token = data?.base?.base_token ?? data?.base?.app_token;
   if (!token) {

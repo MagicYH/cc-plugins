@@ -76,7 +76,7 @@ async function ensureBackstage(ctx, lark) {
       }
     }
     // 按创建时间翻页才不会漏群，漏了就会重复建
-    const same = (await listChats(lark.bot, 'create_time')).filter((c) => c.name === BACKSTAGE_NAME);
+    const same = (await listChats(lark.bot)).filter((c) => c.name === BACKSTAGE_NAME);
     let chatId = null;
     for (const c of same) {
       // 别人也能建同名群并拉管家进来，所以只复用我在里面、且没有别人的
