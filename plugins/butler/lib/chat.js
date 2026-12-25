@@ -67,18 +67,31 @@ export async function activeChats(run, pageToken) {
 /** 同时查几个群名。 */
 const NAME_CONCURRENCY = 5;
 const MUTE_BATCH = 100;
+/** 飞书错误码：查免打扰时批里有无效的群 ID，整批被拒。报错里列出 `Invalid ids: [oc_x]`。 */
+const INVALID_IDS = 99992356;
 
 /**
  * 查我对哪些群设了免打扰。接口取自 lark-cli 1.0.101 源码 shortcuts/im/mute_filter.go，每次最多 100 个群。
  * 不用 `+chat-list --exclude-muted`：它把查不到状态的群也当成没有免打扰。
  * 查询失败时抛错，调用方不能当成没有免打扰。
- * @returns {Promise<Map<string, boolean>>} 群 ID → 是否免打扰；查不到状态的群（我已不在里面等）不在其中
+ * @returns {Promise<Map<string, boolean>>} 群 ID → 是否免打扰；查不到状态的群（ID 无效、我已不在里面等）不在其中
  */
 export async function muteStates(run, chatIds) {
   const muted = new Map();
+  /** 去掉报错里点名的无效 ID 再查，一个无效的群不该让整批都查不到。 */
+  async function query(ids) {
+    if (!ids.length) return null;
+    try {
+      return await run(['api', 'POST', '/open-apis/im/v1/chat_user_setting/batch_get_mute_status', '--data', JSON.stringify({ chat_ids: ids })]);
+    } catch (e) {
+      const invalid = e.lark?.code === INVALID_IDS ? e.lark.message?.match(/oc_\w+/g) ?? [] : [];
+      const valid = ids.filter((id) => !invalid.includes(id));
+      if (valid.length === ids.length) throw e;
+      return query(valid);
+    }
+  }
   for (let i = 0; i < chatIds.length; i += MUTE_BATCH) {
-    const body = JSON.stringify({ chat_ids: chatIds.slice(i, i + MUTE_BATCH) });
-    const data = await run(['api', 'POST', '/open-apis/im/v1/chat_user_setting/batch_get_mute_status', '--data', body]);
+    const data = await query(chatIds.slice(i, i + MUTE_BATCH));
     for (const item of data?.items ?? []) {
       if (typeof item.is_muted === 'boolean') muted.set(item.chat_id, item.is_muted);
     }

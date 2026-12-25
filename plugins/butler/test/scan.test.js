@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { muteStates } from '../lib/chat.js';
 import { ButlerError } from '../lib/errors.js';
 import { fakeLark, fakeMute, flag, isMuteCall, memoryTables, runCli, sampleConfig, tempEnv } from './helpers.js';
 
@@ -193,6 +194,19 @@ test('查免打扰失败：本轮失败、什么群都不读；查不到状态�
   const r = await odd.scan();
   assert.deepEqual([ids(r), odd.probed()], [['oc_b'], ['oc_b']]);
   assert.match(r.out.data.errors[0].message, /1 个群查不到是否免打扰/);
+});
+
+test('查免打扰时批里有无效的群 ID：去掉它重查其余的；没点名是哪个时照常报错', async () => {
+  const lark = fakeLark((args) => {
+    const ids = JSON.parse(flag(args, '--data')).chat_ids;
+    const bad = ids.filter((id) => id.startsWith('oc_bad'));
+    if (bad.length) return new ButlerError('lark_error', 'x', { type: 'api', code: 99992356, message: `not a valid {open_chat_id}. Invalid ids: [${bad[0]}] .` });
+    if (ids.includes('oc_vague')) return new ButlerError('lark_error', 'x', { type: 'api', code: 99992356, message: 'not a valid {open_chat_id}' });
+    return { items: ids.map((id) => ({ chat_id: id, is_muted: false })) };
+  });
+  assert.deepEqual([...(await muteStates(lark.user, ['oc_a', 'oc_bad1', 'oc_b', 'oc_bad2'])).keys()], ['oc_a', 'oc_b']);
+  assert.equal((await muteStates(lark.user, ['oc_bad1'])).size, 0);
+  await assert.rejects(muteStates(lark.user, ['oc_vague']));
 });
 
 test('5000 个群：没有新消息时只看第一页；免打扰的很多时最多看 10 页；飞书调用次数有上限', async () => {
