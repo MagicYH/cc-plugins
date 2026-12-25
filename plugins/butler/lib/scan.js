@@ -11,8 +11,8 @@ import { activeChats, chatInfo, muteStates } from './chat.js';
 import { hasNewer } from './messages.js';
 
 const DAY_MS = 24 * 3600 * 1000;
-/** 每轮最多看多少页群（每页 100 个），避免免打扰的群很多时一直翻。 */
-const MAX_PAGES = 5;
+/** 每轮最多看多少页群（每页 100 个），避免免打扰的群很多时一直翻。实测 5000 多个群时，近 3 天有消息的排在前 600 个。 */
+const MAX_PAGES = 10;
 /** 同时探测几个群。 */
 const PROBE_CONCURRENCY = 5;
 

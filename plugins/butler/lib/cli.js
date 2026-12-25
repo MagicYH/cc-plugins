@@ -86,6 +86,7 @@ export function buildContext(command, env, deps = {}) {
   ctx.settings = mergeSettings(ctx.config.settings);
   ctx.lark = ctx.createLark(ctx.config.app_id);
   ctx.tables = deps.tables ?? createTables(ctx.lark.bot, ctx.config, template, withWriteLock, {
+    groupRun: ctx.lark.user,
     onGroupError: (message) => ctx.groupErrors.push(message),
   });
   return ctx;

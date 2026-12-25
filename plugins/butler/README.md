@@ -42,6 +42,7 @@
 | 你（用户身份） | 列群、查群名、读群成员名 | `im:chat:read`、`im:chat.members:read` |
 | 你（用户身份） | 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user`（敏感权限，可能要管理员审批） |
 | 你（用户身份） | 建表、补列，只在初始化时用 | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:table:delete`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
+| 你（用户身份） | 写表格里的群组列：飞书要求写入的人在那个群里 | `base:record:update` |
 | 管家 Bot（应用身份） | 判断自己在哪些群、查后台群成员、建后台群、发通知 | `im:chat:read`、`im:chat.members:read`、`im:chat:create`、`im:message:send_as_bot` |
 | 管家 Bot（应用身份） | 读写表格 | `base:record:read`、`base:record:create`、`base:record:update`、`base:record:delete`（自检试写后删除） |
 
@@ -100,7 +101,7 @@
 
 定时任务默认每天 9 点到 20 点，扫描每 2 小时、巡检每 1 小时，用 `botmux schedule list` 查看、`botmux schedule update` 修改。
 
-**哪些群不扫**：在飞书里设了免打扰的群（包括里面 @你 的消息，开关后下一轮生效）、忽略的群、外部群、管家自己的群。每轮只看最活跃的前 500 个群。
+**哪些群不扫**：在飞书里设了免打扰的群（包括里面 @你 的消息，开关后下一轮生效）、忽略的群、外部群、管家自己的群。每轮只看最活跃的前 1000 个群。
 
 **从 0.1 升级**：表格要多几列「群组」，点一下能跳到群。更新插件后在管家单聊里说「初始化管家」，让它执行 `butler init --create` 补列，不会另建表格。不补也能用。已有的行在下次更新时补上群组；旧的「群链接」列不再写，可以自己删。
 

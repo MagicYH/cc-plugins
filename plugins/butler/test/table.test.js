@@ -246,12 +246,13 @@ test('内存版仓库和真实仓库用同一套校验', async () => {
 test('群组列：由群 ID 自动带出，旧行更新时补上；不能直接写；表格里没有这一列时跳过', async () => {
   const s = lagging(0);
   const id = await s.tables.chats.create({ chat_id: 'oc_a', chat_name: 'A' });
-  assert.equal(JSON.parse(flag(s.writes()[0], '--json')).fld_chats_chat_group[0].id, 'oc_a');
+  assert.deepEqual(Object.values(JSON.parse(flag(s.writes()[1], '--json')).update_records)[0], { fld_chats_chat_group: [{ id: 'oc_a' }] });
   const { records } = s.base.state.tables.find((t) => t.id === 'tbl_chats');
   records[0].cells.fld_chats_chat_group = [{ id: 'oc_a', name: 'A' }];
   assert.equal((await s.tables.chats.list())[0].chat_group, 'oc_a');
   await s.tables.chats.update(id, { chat_name: 'B' });
-  assert.deepEqual(JSON.parse(flag(s.writes()[1], '--json')), { fld_chats_chat_name: 'B' });
+  assert.deepEqual(JSON.parse(flag(s.writes()[2], '--json')), { fld_chats_chat_name: 'B' });
+  assert.equal(s.writes().length, 3);
   delete records[0].cells.fld_chats_chat_group;
   await s.tables.chats.list();
   await s.tables.chats.updateMany([{ record_id: id, chat_name: 'C' }]);
@@ -266,32 +267,26 @@ test('群组列：由群 ID 自动带出，旧行更新时补上；不能直接�
   assert.equal((await old.chats.listIn('chat_id', ['oc_old']))[0].chat_group, null);
 });
 
-test('群组值被飞书拒绝：其余内容照常写入且不重复，一个群不行不连累其他群，原因能看到', async () => {
+test('群组列以我的身份单独写；写不进去不影响其余内容、不重复，一个群不行不连累其他群，原因能看到', async () => {
   const errors = [];
-  let base;
-  const hasBad = (args) => (flag(args, '--json') ?? '').includes('[{"id":"oc_bad"}]');
   const s = lagging(0);
-  base = s.base;
-  const lark = fakeLark((args) => (hasBad(args) ? new ButlerError('lark_error', '群不可用', { type: 'api', subtype: 'invalid_parameters', code: 1 }) : base.route(args)));
-  const { chats } = createTables(lark.bot, sampleConfig(), template, direct, { clock: s.clock, onGroupError: (m) => errors.push(m) });
+  const isGroup = (args) => (flag(args, '--json') ?? '').includes('fld_chats_chat_group');
+  const lark = fakeLark((args, as) => {
+    if (isGroup(args)) {
+      assert.equal(as, 'user');
+      if (flag(args, '--json').includes('oc_bad')) return new ButlerError('lark_error', 'not_found', { type: 'api', subtype: 'unknown', code: 800030410 });
+    } else assert.equal(as, 'bot');
+    return s.base.route(args);
+  });
+  const { chats } = createTables(lark.bot, sampleConfig(), template, direct, { clock: s.clock, groupRun: lark.user, onGroupError: (m) => errors.push(m) });
   const { text } = await withStderr(async () => {
     const id = await chats.create({ chat_id: 'oc_bad', chat_name: 'x' });
-    await chats.list();
     await chats.update(id, { summary: '摘要' });
     await chats.createMany([{ chat_id: 'oc_1' }, { chat_id: 'oc_bad' }, { chat_id: 'oc_2' }]);
   });
   const rows = await chats.list();
   assert.deepEqual(rows.map((r) => [r.chat_id, r.chat_group, r.summary]), [['oc_bad', null, '摘要'], ['oc_1', 'oc_1', null], ['oc_bad', null, null], ['oc_2', 'oc_2', null]]);
   assert.equal(errors.length, 3);
-  assert.match(errors[0], /群档案.*群组列写不进去.*群不可用/);
+  assert.match(errors[0], /群档案.*群组列没写进去.*not_found/);
   assert.match(text, /其余内容已写入/);
-});
-
-test('网络错误、限频时不去掉群组值重写：可能已经写入，重写会重复', async () => {
-  for (const error of [{ type: 'network', subtype: 'timeout' }, { type: 'api', subtype: 'rate_limit' }, { type: 'network', subtype: 'server_error' }]) {
-    const lark = fakeLark(() => new ButlerError('lark_error', 'x', error));
-    const { chats } = createTables(lark.bot, sampleConfig(), template, direct, { clock: virtualClock() });
-    await assert.rejects(chats.create({ chat_id: 'oc_a' }));
-    assert.equal(lark.calls.length, 1);
-  }
 });

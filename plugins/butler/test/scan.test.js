@@ -195,7 +195,7 @@ test('查免打扰失败：本轮失败、什么群都不读；查不到状态�
   assert.match(r.out.data.errors[0].message, /1 个群查不到是否免打扰/);
 });
 
-test('5000 个群：没有新消息时只看第一页；免打扰的很多时最多看 5 页；飞书调用次数有上限', async () => {
+test('5000 个群：没有新消息时只看第一页；免打扰的很多时最多看 10 页；飞书调用次数有上限', async () => {
   const many = Array.from({ length: 5000 }, (_, i) => group(`oc_${i}`));
   const rows = many.map((c) => ({ chat_id: c.chat_id, watermark_ms: NOW - DAY }));
   const quiet = setup({ mine: many, latest: { oc_3: NOW } }, { chats: rows });
@@ -204,7 +204,7 @@ test('5000 个群：没有新消息时只看第一页；免打扰的很多时最
   assert.equal(quiet.lark.calls.length, 1 + 1 + 1 + 15);
   const muted = setup({ mine: many, muted: many.map((c) => c.chat_id) }, { chats: rows });
   assert.deepEqual(ids(await muted.scan()), []);
-  assert.equal(muted.lark.calls.length, 1 + 5 + 5);
+  assert.equal(muted.lark.calls.length, 1 + 10 + 10);
 });
 
 test('欠着的群多于名额：满了就不再探测，仍标着待续读', async () => {

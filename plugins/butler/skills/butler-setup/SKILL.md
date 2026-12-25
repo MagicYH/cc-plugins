@@ -43,7 +43,7 @@ butler init
 权限一次列全，不要分几次让用户点：
 
 ```bash
-SCOPES="im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:table:delete base:field:read base:field:create base:field:update base:view:write_only"
+SCOPES="im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:table:delete base:field:read base:field:create base:field:update base:view:write_only base:record:update"
 botmux auth check --scope "$SCOPES" --json     # 退出码 0 表示都已就绪，跳过下面这条
 botmux auth request --scope "$SCOPES" --json
 ```
@@ -56,8 +56,9 @@ botmux auth request --scope "$SCOPES" --json
 | 新建表格 | `base:app:create`、`base:table:update`、`base:table:delete`（只用来删新表格自带的空表） |
 | 建表 | `base:table:create`、`base:field:update`、`base:view:write_only`（lark-cli 建表命令要求，不另外调用） |
 | 查表和列、补列 | `base:table:read`、`base:field:read`、`base:field:create` |
+| 写群组列（管家多半不在源群，飞书不让它写） | `base:record:update` |
 
-表里的记录由管家 Bot 读写，不需要用户的 `base:record` 权限；也不需要读单聊和表情回复的权限。
+其余记录都由管家 Bot 读写。不需要读单聊和表情回复的权限。
 
 - 授权卡片由 botmux 直接发给用户。告诉用户去卡片里点授权，不要转述链接；然后用返回的 `requestId` 执行 `botmux auth wait --request-id` 等结果。
 - `im:message.group_msg:get_as_user` 是敏感权限，可能要企业管理员审批。没批下来就停在这里，告诉用户缺哪个权限、要找管理员审批，批完再说「初始化管家」。
