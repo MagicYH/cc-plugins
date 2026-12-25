@@ -86,20 +86,21 @@ test('读：按类型还原，空单元格是 null，没返回的列也补上，
 
 test('筛选和排序转成服务端条件', async () => {
   const { lark, tables } = setup(() => page([]));
-  await tables.todos.list([['status', 'in', ['待派发', '进行中']], ['chat_id', '==', 'oc_1'], ['due', '<', parseTime('2026-12-24 10:09')], ['mine_id', 'empty']],
+  await tables.todos.list([['status', 'in', ['待派发', '进行中']], ['chat_id', '==', 'oc_1'], ['due', 'since_day', parseTime('2026-12-24 00:30')], ['mine_id', 'empty']],
     { sort: [['dispatched_at', 'desc']], limit: 5 });
   await tables.todos.list({ logic: 'or', conditions: [['message_ids', 'contains', 'om_1'], ['status', '!=', '已完成']] });
   const [first, second] = lark.calls.map((c) => c.args);
   assert.deepEqual(JSON.parse(flag(first, '--filter-json')), { logic: 'and', conditions: [
     ['fld_todos_status', 'intersects', ['待派发', '进行中']],
     ['fld_todos_chat_id', '==', 'oc_1'],
-    ['fld_todos_due', '<', 'ExactDate(2026-12-24 10:09:00.000)'],
+    ['fld_todos_due', '>', 'ExactDate(2026-12-24)'],
     ['fld_todos_mine_id', 'empty'],
   ] });
   assert.deepEqual(JSON.parse(flag(first, '--sort-json')), [{ field: 'fld_todos_dispatched_at', desc: true }]);
   assert.equal(flag(first, '--limit'), '5');
   assert.deepEqual(JSON.parse(flag(second, '--filter-json')).conditions, [['fld_todos_message_ids', 'intersects', 'om_1'], ['fld_todos_status', 'disjoint', ['已完成']]]);
   await assert.rejects(tables.todos.list([['due', '==', 1]]), { code: 'internal' });
+  await assert.rejects(tables.todos.list([['due', '>', 1]]), { code: 'internal' });
 });
 
 test('写：单选包成数组，undefined 跳过，null 和空串清空，不合法的值不写', async () => {

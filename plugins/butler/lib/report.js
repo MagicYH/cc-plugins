@@ -33,10 +33,10 @@ function parseErrors(text) {
 
 /** 近 24 小时的运行日志里记下的错误，day 是那一轮的日期。带上前一天，否则最后一次巡检之后才记下的会漏报。 */
 async function loggedErrors(ctx, now) {
-  const runs = await ctx.tables.runs.list(
-    [['started_at', '>', now - DAY], ['errors', 'non_empty']],
+  const runs = (await ctx.tables.runs.list(
+    [['started_at', 'since_day', now - DAY], ['errors', 'non_empty']],
     { sort: [['started_at', 'asc']] },
-  );
+  )).filter((row) => row.started_at > now - DAY);
   const errors = runs.flatMap((row) => parseErrors(row.errors).map((e) => ({ ...e, day: formatDay(row.started_at) })));
   const chatIds = [...new Set(errors.map((e) => e.chat_id).filter(Boolean))];
   const chats = chatIds.length

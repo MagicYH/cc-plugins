@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { loadTemplate } from '../lib/config.js';
 import { normalizeRow, normalizeWhere } from '../lib/table.js';
 import { main } from '../lib/cli.js';
+import { formatDay, parseTime } from '../lib/time.js';
 
 /**
  * 假 lark：route(args, as) 返回 data（返回 Error 实例时抛出），calls 记录 {as, args}。
@@ -68,6 +69,7 @@ function matches(row, [key, op, value]) {
     case '>=': return v !== null && v >= value;
     case '<': return v !== null && v < value;
     case '<=': return v !== null && v <= value;
+    case 'since_day': return v !== null && v >= parseTime(formatDay(value));
     case 'contains': return v !== null && v.includes(value);
     case 'in': return value.includes(v);
     case 'not_in': return !value.includes(v);
@@ -173,15 +175,16 @@ export function fakeMessages(messages, params) {
 function cellMatches(cell, op, value) {
   const items = [cell ?? []].flat();
   const hit = () => [value].flat().some((v) => items.some((item) => (Array.isArray(cell) ? item === v : String(item).includes(v))));
-  const date = () => Date.parse(`${/^ExactDate\((.*)\)$/.exec(value)[1].replace(' ', 'T')}+08:00`);
+  // 真实表格会丢掉 ExactDate 里的时分秒，`>` 包含当天，`<` 不包含当天
+  const day = () => Date.parse(`${/^ExactDate\((\S+).*\)$/.exec(value)[1]}T00:00+08:00`);
   switch (op) {
     case '==': return cell === value;
     case 'intersects': return hit();
     case 'disjoint': return !hit();
     case 'empty': return !items.length;
     case 'non_empty': return items.length > 0;
-    case '>': return items.length > 0 && cell > date();
-    case '<': return items.length > 0 && cell < date();
+    case '>': return items.length > 0 && cell >= day();
+    case '<': return items.length > 0 && cell < day();
     default: throw new Error(`未实现的操作 ${op}`);
   }
 }

@@ -20,7 +20,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ButlerError, ErrorCode } from './errors.js';
-import { formatExact, parseTime } from './time.js';
+import { formatDay, parseTime } from './time.js';
 
 const PAGE_LIMIT = 200;
 const BATCH_LIMIT = 200;
@@ -116,13 +116,17 @@ export function normalizeRow(tableDef, values) {
 
 const writeCell = (def, v) => (def.type === 'select' && v !== null ? [v] : v);
 
-/** 每种字段类型支持的筛选操作。 */
+/**
+ * 每种字段类型支持的筛选操作。
+ * 时间列只能按天筛：服务端会丢掉 ExactDate 里的时分秒，`>` 返回那天 0 点起的全部记录（lark-cli 的说明与此不符，
+ * 以真实表格实测为准）。since_day 返回给定时刻所在北京日期 0 点之后的行，要更精确由调用方再比。
+ */
 const OPERATORS = {
   text: ['==', '!=', 'contains', 'empty', 'non_empty'],
   select: ['==', '!=', 'in', 'not_in', 'empty', 'non_empty'],
   number: ['==', '!=', '>', '>=', '<', '<=', 'empty', 'non_empty'],
   checkbox: ['=='],
-  datetime: ['>', '<', 'empty', 'non_empty'],
+  datetime: ['since_day', 'empty', 'non_empty'],
 };
 
 /**
@@ -154,7 +158,7 @@ function toFilter(tableDef, fieldIds, where) {
       if (type === 'select') {
         return [id, op === '==' || op === 'in' ? 'intersects' : 'disjoint', Array.isArray(value) ? value : [value]];
       }
-      if (type === 'datetime') return [id, op, `ExactDate(${formatExact(value)})`];
+      if (type === 'datetime') return [id, '>', `ExactDate(${formatDay(value)})`];
       return [id, op === 'contains' ? 'intersects' : op, value];
     }),
   };
