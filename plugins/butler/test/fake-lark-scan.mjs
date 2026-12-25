@@ -2,7 +2,7 @@
 // 可执行的假 lark-cli，扫描端到端测试用：群列表、消息、成员、Bot 信息，以及能读写的表格。
 // 状态在 FAKE_LARK_STATE 指向的 JSON 文件里：{chats: {user, bot}, messages: {群ID: [...]}, tables, fail, calls}。
 // fail 是正则文本，命中「身份 命令行」的调用返回错误；failAuth 为 true 时返回授权过期。
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fakeMessages, fakeMute, flag, isMuteCall } from './helpers.js';
 
 const args = process.argv.slice(2);
@@ -53,7 +53,9 @@ function data() {
 
 const failed = state.fail && new RegExp(state.fail).test(line);
 const out = failed ? null : data();
-writeFileSync(path, JSON.stringify(state));
+// 换名写入：并行的另一个进程不会读到写了一半的文件
+writeFileSync(`${path}.${process.pid}`, JSON.stringify(state));
+renameSync(`${path}.${process.pid}`, path);
 if (failed) {
   const error = state.failAuth ? { type: 'authentication', subtype: 'token_expired', code: 99991677, message: 'expired' } : { type: 'network', subtype: 'timeout', message: 'request timeout' };
   process.stderr.write(JSON.stringify({ ok: false, identity: as, error }));

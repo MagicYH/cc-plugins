@@ -19,8 +19,9 @@ export async function run(ctx, positionals, flags) {
       if (row.ignored !== ignored) await ctx.tables.chats.update(row.record_id, { ignored });
       return;
     }
-    const { name } = await chatInfo(ctx.lark.user, chatId);
-    if (ignored) await ctx.tables.chats.create({ chat_id: chatId, chat_name: name, ignored });
+    // 群 ID 写错时在这里报 not_found，不留下没用的行
+    await chatInfo(ctx.lark.user, chatId);
+    if (ignored) await ctx.tables.chats.create({ chat_id: chatId, ignored });
   });
   return { chat_id: chatId, ignored };
 }

@@ -84,7 +84,7 @@ test('chat set：已有行只改「忽略」，没有行时新建，恢复没记
   await set('oc_2', 'false');
   assert.equal(tables.chats.rows.length, 1);
   await set('oc_2', 'true');
-  assert.deepEqual([tables.chats.rows[1].chat_name, tables.chats.rows[1].ignored], ['闲聊群', true]);
+  assert.deepEqual([tables.chats.rows[1].chat_group, tables.chats.rows[1].ignored], ['oc_2', true]);
   assert.equal(lark.calls[0].as, 'user');
   assert.equal((await set('oc_2', '1')).out.error.code, 'invalid_args');
   assert.equal((await set('支付群', 'true')).out.error.code, 'invalid_args');

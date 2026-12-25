@@ -18,7 +18,8 @@
 // 所以固定用 /tmp，不用系统临时目录（macOS 上不是 /tmp）。
 
 // 群组字段（type 为 group_chat）只给人点击跳转用：值由同一行的群 ID 列（模板里的 mirror）自动带出，调用方不能直接写。
-// 写入格式 [{"id": "oc_x"}]，读回 [{id, name}]。写入身份必须能访问那个群，否则整个请求被拒（800030410 not_found），
+// 写入格式 [{"id": "oc_x"}]，读回 [{id, name}]；模板里写了 label 的，群名以这个英文名放进读到的行里，只读，没有群组值时为 null。
+// 写入身份必须能访问那个群，否则整个请求被拒（800030410 not_found），
 // 而管家多半不在源群里，所以其余内容写完后，再以我的身份单独补这一列；补不上不影响其余内容。
 // 表格里还没有这一列时跳过。
 
@@ -40,6 +41,10 @@ const CONFIRM_DELAYS_MS = [200, 400, 800, 1000];
 const FILTER_LIMIT = 50;
 /** 单独补群组值时，连续这么多行被拒绝就不再试。 */
 const GROUP_GIVE_UP = 3;
+/** 飞书错误码：群组值里的群不存在，或写入的人访问不到。 */
+const GROUP_NOT_FOUND = 800030410;
+/** 整表补群组值时，被拒绝的行超过这么多就停下：每找出一行要多调用十来次。 */
+const MAX_REJECTED = 20;
 
 /** @typedef {{now: () => number, sleep: (ms: number) => Promise<void>}} Clock */
 /** @type {Clock} */
@@ -67,6 +72,8 @@ function readDate(v) {
   return /^\d+$/.test(v) ? Number(v) : parseTime(v);
 }
 
+const firstGroup = (v) => [v ?? []].flat()[0];
+
 /** 平台单元格 → 普通值。空单元格是 null；复选框没有空状态，没勾就是 false。 */
 export function readCell(def, v) {
   const kind = kindOf(def);
@@ -77,7 +84,7 @@ export function readCell(def, v) {
     case 'datetime': return readDate(v);
     case 'select': return Array.isArray(v) ? v[0] : v;
     case 'url': return readUrl(v) || null;
-    case 'group_chat': return [v].flat()[0]?.id ?? null;
+    case 'group_chat': return firstGroup(v)?.id ?? null;
     default: return readText(v) || null;
   }
 }
@@ -244,7 +251,7 @@ function batches(items) {
 }
 
 /**
- * 一行：{record_id, ...模板里的全部英文名}，空单元格为 null。
+ * 一行：{record_id, ...模板里的全部英文名, ...群名（模板里的 label）}，空单元格为 null。
  * @typedef {{record_id: string} & Record<string, any>} Row
  */
 
@@ -264,6 +271,12 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, { cl
   /** 本进程最近读到的行：更新只给记录 ID，靠它知道主键和写入前的旧值。 */
   const seen = new Map();
 
+  const writeGroups = (part) => runJson(
+    ['base', '+record-batch-update', ...base],
+    { update_records: Object.fromEntries(part.map(({ id, cells }) => [id, cells])) },
+    groupRun,
+  );
+
   const toCells = (values) => Object.fromEntries(
     Object.entries(values).map(([key, v]) => [table.fields[key], writeCell(tableDef.fields[key], v)]),
   );
@@ -278,22 +291,17 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, { cl
    * @param {{id: string, cells: object}[]} items
    */
   async function fillGroups(items) {
-    const write = (part) => runJson(
-      ['base', '+record-batch-update', ...base],
-      { update_records: Object.fromEntries(part.map(({ id, cells }) => [id, cells])) },
-      groupRun,
-    );
     let last = null;
     for (const part of batches(items.filter(({ cells }) => Object.keys(cells).length))) {
       try {
-        await write(part);
+        await writeGroups(part);
       } catch (e) {
         last = e;
         // 一个群不行，不该连累其他群
         let misses = 0;
         for (const item of part.length > 1 ? part : []) {
           try {
-            await write([item]);
+            await writeGroups([item]);
             misses = 0;
           } catch (err) {
             last = err;
@@ -326,7 +334,10 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, { cl
     const row = { record_id: recordId };
     for (const key of keys) {
       const at = fieldIds.indexOf(table.fields[key]);
-      row[key] = readCell(tableDef.fields[key], at === -1 ? null : cells[at]);
+      const def = tableDef.fields[key];
+      const cell = at === -1 ? null : cells[at];
+      row[key] = readCell(def, cell);
+      if (def.label) row[def.label] = firstGroup(cell)?.name || null;
     }
     return row;
   }
@@ -455,6 +466,47 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, { cl
           await fillGroups(written.map(({ id, values }) => ({ id, cells: groupCells(values, id) })));
           await confirm(written);
         }
+      });
+    },
+
+    /**
+     * 给全表还没有群组值的行补上。写不了的群跳过并计数；被拒的批次对半拆开找出是哪几行。
+     * 网络、授权等其他错误直接抛出，已经补上的不会丢，重跑会接着补。
+     * @param {(chatIds: string[]) => Promise<Set<string>>} accessible 这些群里我还能访问的
+     * @returns {Promise<{filled: number, unfilled: number}>} 按单元格计
+     */
+    async fillMissingGroups(accessible) {
+      if (!Object.values(tableDef.fields).some((def) => def.mirror)) return { filled: 0, unfilled: 0 };
+      return withWriteLock(async () => {
+        const rows = await list();
+        const count = { filled: 0, unfilled: 0 };
+        let rejected = 0;
+        const write = async (part) => {
+          try {
+            await writeGroups(part);
+            count.filled += part.length;
+          } catch (e) {
+            if (e.lark?.code !== GROUP_NOT_FOUND) throw e;
+            if (part.length > 1) {
+              const half = part.length >> 1;
+              await write(part.slice(0, half));
+              await write(part.slice(half));
+              return;
+            }
+            count.unfilled++;
+            if (++rejected > MAX_REJECTED) throw new ButlerError(ErrorCode.LARK_ERROR, `「${tableDef.name}」有太多行的群组列被飞书拒绝，已停止：${e.message}`);
+          }
+        };
+        for (const [key, { mirror }] of Object.entries(tableDef.fields)) {
+          if (!mirror || !table.fields[key]) continue;
+          const missing = rows.filter((row) => row[mirror] && !row[key]);
+          if (!missing.length) continue;
+          const ok = await accessible([...new Set(missing.map((row) => row[mirror]))]);
+          const items = missing.filter((row) => ok.has(row[mirror])).map((row) => ({ id: row.record_id, cells: toCells({ [key]: row[mirror] }) }));
+          count.unfilled += missing.length - items.length;
+          for (const part of batches(items)) await write(part);
+        }
+        return count;
       });
     },
 

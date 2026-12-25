@@ -8,7 +8,7 @@ import { requireChatId } from './chat.js';
 import {
   DIRECT, RESUMED, SOURCE_FIELDS, appendLine, assertWorkChat, checkEvidence, checkFields, checkMergeChoice, checkOption, checkSource,
   checkText, checkTransition, closeEvidence, findSimilar, getById, isEnded, loadMergeTarget, loadRelated,
-  mergePatch, newIds, openMineOf, parseDue, parseReviewAt, reopenTodo, requireId, resolveSource, save, view,
+  mergePatch, newIds, openMineOf, parseDue, parseReviewAt, reopenTodo, requireId, resolveSource, save, view, withChatNames,
 } from './todo.js';
 
 const invalid = (message) => new ButlerError(ErrorCode.INVALID_ARGS, message);
@@ -97,7 +97,6 @@ async function transferFromTodo(ctx, item) {
     from_todo: todo.id,
     source: todo.source,
     chat_id: todo.chat_id,
-    chat_name: todo.chat_name,
     owner_basis: todo.owner_basis,
     message_ids: todo.message_ids,
     link: todo.link,
@@ -137,7 +136,7 @@ export async function listMine(ctx, { open, chatId }) {
   if (open) where.push(['status', '==', '待处理']);
   if (chatId) where.push(['chat_id', '==', requireChatId(chatId)]);
   const rows = await ctx.tables.mine.list(where.length ? where : undefined, { sort: [['created_at', 'asc']] });
-  return rows.map((row) => view(ctx, 'mine', row, { omitEmpty: true }));
+  return (await withChatNames(ctx, rows)).map((row) => view(ctx, 'mine', row, { omitEmpty: true }));
 }
 
 // ---------- mine update ----------
@@ -249,7 +248,7 @@ export async function reopenMine(ctx, id, reason) {
     }
     checkTransition(todo, 'transfer', '等我处理');
     const created = resumed ?? await createMine(ctx, {
-      ...Object.fromEntries(['title', 'kind', 'from_todo', 'draft', 'options', 'after_done', 'review_at', 'source', 'chat_id', 'chat_name',
+      ...Object.fromEntries(['title', 'kind', 'from_todo', 'draft', 'options', 'after_done', 'review_at', 'source', 'chat_id',
         'owner_basis', 'message_ids', 'link', 'evidence', 'due'].map((key) => [key, mine[key]])),
       reason: appendLine(mine.reason, `重开：${reason}`, now),
     });

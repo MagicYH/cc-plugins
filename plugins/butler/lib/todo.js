@@ -5,7 +5,7 @@
 
 import { randomInt } from 'node:crypto';
 import { ButlerError, ErrorCode } from './errors.js';
-import { chatInfo, requireChatId } from './chat.js';
+import { chatNames, requireChatId } from './chat.js';
 import { checkMessage } from './message-link.js';
 import { formatTime, parseTime } from './time.js';
 
@@ -171,10 +171,18 @@ export function view(ctx, table, row, { omitEmpty = false } = {}) {
   const out = {};
   for (const [key, def] of Object.entries(ctx.template.tables[table].fields)) {
     const value = row[key];
-    if (omitEmpty && value === null) continue;
-    out[key] = def.type === 'datetime' && value !== null ? formatTime(value).replace(/ 00:00$/, '') : value;
+    if (!(omitEmpty && value === null)) out[key] = def.type === 'datetime' && value !== null ? formatTime(value).replace(/ 00:00$/, '') : value;
+    if (def.label && !(omitEmpty && row[def.label] === null)) out[def.label] = row[def.label];
   }
   return out;
+}
+
+/** 群组列为空的行没有群名，按群 ID 补上。已结束的不去查，直接用群 ID：历史多了会很慢。 */
+export async function withChatNames(ctx, rows) {
+  const lacking = rows.filter((row) => row.chat_id && !row.chat_name);
+  const names = await chatNames(ctx, lacking.filter((row) => !isEnded(row)).map((row) => row.chat_id));
+  for (const row of lacking) row.chat_name = names.get(row.chat_id) ?? row.chat_id;
+  return rows;
 }
 
 // ---------- 办事群限制 ----------
@@ -186,24 +194,15 @@ export async function assertWorkChat(ctx, todo) {
   if (!isWorkChat(ctx) || todo.work_chat_id === ctx.chatId) return;
   if (!todo.work_chat_id) throw new ButlerError(ErrorCode.NOT_WORK_CHAT, `${todo.id} 还没有定办事群，本群不能处理`);
   const [shadow] = await ctx.tables.shadows.list([['shadow_chat_id', '==', todo.work_chat_id]], { limit: 1 });
-  const name = shadow?.name ?? (todo.work_chat_id === todo.chat_id && todo.chat_name) ?? null;
-  throw new ButlerError(ErrorCode.NOT_WORK_CHAT, `${todo.id} 已转到「${name || todo.work_chat_id}」，本群不要再处理`);
+  const name = shadow?.name || (todo.work_chat_id === todo.chat_id && todo.chat_name)
+    || (await chatNames(ctx, [todo.work_chat_id])).get(todo.work_chat_id);
+  throw new ButlerError(ErrorCode.NOT_WORK_CHAT, `${todo.id} 已转到「${name}」，本群不要再处理`);
 }
 
 // ---------- 去重和并入 ----------
 
 const messageIds = (row) => (row.message_ids ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
 const hasMessage = (row, id) => messageIds(row).includes(id);
-
-async function chatName(ctx, chatId) {
-  const [row] = await ctx.tables.chats.list([['chat_id', '==', chatId]], { limit: 1 });
-  if (row?.chat_name) return row.chat_name;
-  try {
-    return (await chatInfo(ctx.chatId === chatId ? ctx.lark.bot : ctx.lark.user, chatId)).name;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * 核对群消息来的待办的来源消息，并补全写表和查重要用的信息。消息不存在或不在这个群时抛 invalid_args。
@@ -213,7 +212,7 @@ export async function resolveSource(ctx, item, label) {
   const { problem, link, parent_id: parentId } = await checkMessage(ctx, item.chat_id, item.message_id);
   if (problem) throw invalid(`${label}的来源不对：${problem}。message_id 和 chat_id 要照抄 butler messages 的输出`);
   if (item.merge_into) return {};
-  return { link, parent_id: parentId, chat_name: await chatName(ctx, item.chat_id) };
+  return { link, parent_id: parentId };
 }
 
 /** 核对依据的消息：要存在，并且在这条待办的源群里。没有源群的只核对存在。 */
@@ -374,13 +373,13 @@ export async function listTodos(ctx, { open, due, chatId, source }) {
     where.push(['source', '==', source]);
   }
   const rows = await ctx.tables.todos.list(where.length ? where : undefined, { sort: [['created_at', 'asc']] });
-  return rows
-    .filter((row) => !due || isDue(row, ctx.now(), ctx.settings.stale_hours))
+  const wanted = rows.filter((row) => !due || isDue(row, ctx.now(), ctx.settings.stale_hours));
+  return (await withChatNames(ctx, wanted))
     .map((row) => view(ctx, 'todos', row, { omitEmpty: true }));
 }
 
 export async function showTodo(ctx, id) {
-  const todo = await getById(ctx, id, 'B');
+  const [todo] = await withChatNames(ctx, [await getById(ctx, id, 'B')]);
   const [chat] = todo.chat_id ? await ctx.tables.chats.list([['chat_id', '==', todo.chat_id]], { limit: 1 }) : [];
   const [shadow] = todo.work_chat_id ? await ctx.tables.shadows.list([['shadow_chat_id', '==', todo.work_chat_id]], { limit: 1 }) : [];
   return {

@@ -81,7 +81,7 @@ test('读：按类型还原，空单元格是 null，没返回的列也补上，
   assert.equal(a.record_id, 'r1');
   assert.deepEqual([a.id, a.status, a.link, a.due, a.dispatch_count, a.decision], ['B-1', '进行中', 'https://a/b?x=1', parseTime('2026-12-24 10:09'), 0, null]);
   assert.deepEqual([b.id, b.status, b.link, b.due, b.dispatch_count], [null, null, null, null, null]);
-  assert.deepEqual(Object.keys(a), ['record_id', ...Object.keys(template.tables.todos.fields)]);
+  assert.deepEqual(Object.keys(a), ['record_id', ...Object.entries(template.tables.todos.fields).flatMap(([k, d]) => (d.label ? [k, d.label] : [k]))]);
   assert.deepEqual(lark.calls.map((c) => [c.as, flag(c.args, '--offset')]), [['bot', '0'], ['bot', '1']]);
 });
 
@@ -240,24 +240,27 @@ test('内存版仓库和真实仓库用同一套校验', async () => {
   await tables.todos.update(row.record_id, { status: '等别人' });
   assert.equal(tables.todos.rows[0].status, '等别人');
   await assert.rejects(tables.todos.create({ status: '乱写' }), { code: 'invalid_args' });
-  assert.deepEqual(normalizeRow(template.tables.chats, { ignored: null, chat_name: '' }), { ignored: false, chat_name: null });
+  assert.deepEqual(normalizeRow(template.tables.chats, { ignored: null, summary: '' }), { ignored: false, summary: null });
 });
 
 test('群组列：由群 ID 自动带出，旧行更新时补上；不能直接写；表格里没有这一列时跳过', async () => {
   const s = lagging(0);
-  const id = await s.tables.chats.create({ chat_id: 'oc_a', chat_name: 'A' });
+  const id = await s.tables.chats.create({ chat_id: 'oc_a', summary: 'A' });
   assert.deepEqual(Object.values(JSON.parse(flag(s.writes()[1], '--json')).update_records)[0], { fld_chats_chat_group: [{ id: 'oc_a' }] });
   const { records } = s.base.state.tables.find((t) => t.id === 'tbl_chats');
-  records[0].cells.fld_chats_chat_group = [{ id: 'oc_a', name: 'A' }];
-  assert.equal((await s.tables.chats.list())[0].chat_group, 'oc_a');
-  await s.tables.chats.update(id, { chat_name: 'B' });
-  assert.deepEqual(JSON.parse(flag(s.writes()[2], '--json')), { fld_chats_chat_name: 'B' });
+  s.base.state.names.oc_a = '支付重构';
+  const [row] = await s.tables.chats.list();
+  assert.deepEqual([row.chat_group, row.chat_name], ['oc_a', '支付重构']);
+  await s.tables.chats.update(id, { summary: 'B' });
+  assert.deepEqual(JSON.parse(flag(s.writes()[2], '--json')), { fld_chats_summary: 'B' });
   assert.equal(s.writes().length, 3);
   delete records[0].cells.fld_chats_chat_group;
   await s.tables.chats.list();
-  await s.tables.chats.updateMany([{ record_id: id, chat_name: 'C' }]);
+  await s.tables.chats.updateMany([{ record_id: id, summary: 'C' }]);
   assert.deepEqual(records[0].cells.fld_chats_chat_group, [{ id: 'oc_a' }]);
-  await assert.rejects(s.tables.chats.update(id, { chat_group: 'oc_b' }), { code: 'internal' });
+  for (const readOnly of ['chat_group', 'chat_name']) {
+    await assert.rejects(s.tables.chats.update(id, { [readOnly]: 'oc_b' }), { code: 'internal' });
+  }
 
   const config = sampleConfig();
   delete config.tables.chats.fields.chat_group;
@@ -280,7 +283,7 @@ test('群组列以我的身份单独写；写不进去不影响其余内容、�
   });
   const { chats } = createTables(lark.bot, sampleConfig(), template, direct, { clock: s.clock, groupRun: lark.user, onGroupError: (m) => errors.push(m) });
   const { text } = await withStderr(async () => {
-    const id = await chats.create({ chat_id: 'oc_bad', chat_name: 'x' });
+    const id = await chats.create({ chat_id: 'oc_bad' });
     await chats.update(id, { summary: '摘要' });
     await chats.createMany([{ chat_id: 'oc_1' }, { chat_id: 'oc_bad' }, { chat_id: 'oc_2' }]);
   });

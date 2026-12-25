@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { loadTemplate } from '../lib/config.js';
 import { mirrorGroups, normalizeRow, normalizeWhere } from '../lib/table.js';
+import { ButlerError } from '../lib/errors.js';
 import { main } from '../lib/cli.js';
 import { formatDay, parseTime } from '../lib/time.js';
 
@@ -83,10 +84,12 @@ function matches(row, [key, op, value]) {
  * 内存版表格仓库，接口和校验同 lib/table.js 的 createTables，另有 `rows`（当前所有行）。
  * @param {Record<string, object[]>} seed 表 → 初始行（只写关心的字段）
  * @param {{onWrite?: (table: string, op: string, values: object) => void}} [options]
+ *   行里可以带群名（模板里的 label），相当于群组列读回来的名字
  *   onWrite 在每条写入生效前调用，抛错可模拟在这一步崩溃
  */
 export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
   let next = 1;
+  const names = {};
   return Object.fromEntries(Object.entries(loadTemplate().tables).map(([key, def]) => {
     const rows = [];
     const empty = Object.fromEntries(Object.entries(def.fields).map(([f, d]) => [f, d.type === 'checkbox' ? false : null]));
@@ -96,7 +99,16 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
       rows.push(row);
       return row.record_id;
     };
-    (seed[key] ?? []).forEach(insert);
+    const labels = Object.values(def.fields).filter((d) => d.label);
+    for (const seeded of seed[key] ?? []) {
+      const values = { ...seeded };
+      for (const { label, mirror } of labels) {
+        if (values[label]) names[values[mirror]] = values[label];
+        delete values[label];
+      }
+      insert(values);
+    }
+    const withLabels = (row) => ({ ...row, ...Object.fromEntries(labels.map(({ label, mirror }) => [label, names[row[mirror]] ?? null])) });
     const table = {
       rows,
       async list(where = [], { sort = [], limit = Infinity } = {}) {
@@ -106,7 +118,7 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
         for (const [f, dir] of [...sort].reverse()) {
           found.sort((a, b) => (a[f] === b[f] ? 0 : (a[f] ?? -Infinity) < (b[f] ?? -Infinity) ? -1 : 1) * (dir === 'desc' ? -1 : 1));
         }
-        return found.slice(0, limit).map((r) => ({ ...r }));
+        return found.slice(0, limit).map(withLabels);
       },
       listIn: (f, values) => table.list({ logic: 'or', conditions: [...new Set(values)].map((v) => [f, '==', v]) }),
       async create(values) {
@@ -207,10 +219,11 @@ function cellMatches(cell, op, value) {
 /**
  * 模拟一个飞书多维表格（建表、补列、读写记录），给 fakeLark 当 route 用，也被可执行的假 lark-cli 复用。
  * state 是可序列化的普通对象：{base, tables: [{id, name, fields, records}], writes}。
+ * state.names 是群名（群 ID → 名字），state.denied 是写不进群组列的群，state.views 是设置过的显示列（表名 → 列名）。
  * 设了 state.lagMs 时，记录的写入要过这么多毫秒才能被 +record-list 读到，之前读到的是旧值。
  */
 export function fakeBase(state = {}, { now = Date.now } = {}) {
-  Object.assign(state, { base: null, tables: [], writes: [], next: 1, ...state });
+  Object.assign(state, { base: null, tables: [], writes: [], next: 1, names: {}, denied: [], views: {}, ...state });
   const table = (args) => state.tables.find((t) => t.id === flag(args, '--table-id'));
   const addFields = (t, defs) => defs.forEach((d) => t.fields.push({ id: `fld${state.next++}`, name: d.name, type: d.type }));
   const addTable = (name, defs) => {
@@ -227,7 +240,8 @@ export function fakeBase(state = {}, { now = Date.now } = {}) {
     const snapshot = (state.history ?? []).find((h) => h.table === t.id && now() - h.at < state.lagMs);
     return snapshot ? snapshot.records : t.records;
   };
-  const WRITES = ['+base-create', '+table-create', '+field-create', '+record-upsert', '+record-delete', '+record-batch-create', '+record-batch-update'];
+  const readCell = (v) => (Array.isArray(v) && v[0]?.id ? v.map(({ id }) => ({ id, name: state.names[id] ?? '' })) : v ?? null);
+  const WRITES = ['+field-delete', '+view-set-visible-fields', '+base-create', '+table-create', '+field-create', '+record-upsert', '+record-delete', '+record-batch-create', '+record-batch-update'];
   const route = (args) => {
     if (args[0] !== 'base') return undefined;
     if (WRITES.includes(args[1])) state.writes.push(args[1]);
@@ -249,6 +263,19 @@ export function fakeBase(state = {}, { now = Date.now } = {}) {
       case '+field-create':
         addFields(table(args), json(args));
         return {};
+      case '+field-delete': {
+        if (!args.includes('--yes')) throw new Error('删列要带 --yes');
+        const t = table(args);
+        t.fields = t.fields.filter((f) => f.id !== flag(args, '--field-id'));
+        return {};
+      }
+      case '+view-list':
+        return { views: [{ id: `vew_${table(args).id}`, name: '表格', type: 'grid' }] };
+      case '+view-set-visible-fields': {
+        const t = table(args);
+        state.views[t.name] = json(args).visible_fields.map((id) => t.fields.find((f) => f.id === id).name);
+        return {};
+      }
       case '+record-upsert': {
         const values = json(args);
         const t = table(args);
@@ -263,6 +290,9 @@ export function fakeBase(state = {}, { now = Date.now } = {}) {
           return table(args).records.at(-1).id;
         }) };
       case '+record-batch-update':
+        if (Object.values(json(args).update_records).some((cells) => Object.values(cells).some((v) => state.denied.includes(v?.[0]?.id)))) {
+          throw new ButlerError('lark_error', '群组不可用', { type: 'api', subtype: 'unknown', code: 800030410 });
+        }
         for (const [id, cells] of Object.entries(json(args).update_records)) {
           Object.assign(table(args).records.find((r) => r.id === id).cells, cells);
         }
@@ -278,7 +308,7 @@ export function fakeBase(state = {}, { now = Date.now } = {}) {
         const from = Number(flag(args, '--offset'));
         const page = rows.slice(from, from + Number(flag(args, '--limit')));
         return {
-          field_id_list: ids, record_id_list: page.map((r) => r.id), data: page.map((r) => ids.map((id) => r.cells[id] ?? null)),
+          field_id_list: ids, record_id_list: page.map((r) => r.id), data: page.map((r) => ids.map((id) => readCell(r.cells[id]))),
           has_more: from + page.length < rows.length,
         };
       }

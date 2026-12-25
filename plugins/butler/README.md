@@ -41,7 +41,7 @@
 | --- | --- | --- |
 | 你（用户身份） | 列群、查群名、读群成员名 | `im:chat:read`、`im:chat.members:read` |
 | 你（用户身份） | 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user`（敏感权限，可能要管理员审批） |
-| 你（用户身份） | 建表、补列，只在初始化时用 | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:table:delete`、`base:field:read`、`base:field:create`、`base:field:update`、`base:view:write_only` |
+| 你（用户身份） | 建表、补列、设置默认显示的列、删掉旧版本的多余列（要你先同意），只在初始化时用 | `base:app:create`、`base:table:read`、`base:table:create`、`base:table:update`、`base:table:delete`、`base:field:read`、`base:field:create`、`base:field:update`、`base:field:delete`、`base:view:read`、`base:view:write_only` |
 | 你（用户身份） | 写表格里的群组列：飞书要求写入的人在那个群里 | `base:record:update` |
 | 管家 Bot（应用身份） | 判断自己在哪些群、查后台群成员、建后台群、发通知 | `im:chat:read`、`im:chat.members:read`、`im:chat:create`、`im:message:send_as_bot` |
 | 管家 Bot（应用身份） | 读写表格 | `base:record:read`、`base:record:create`、`base:record:update`、`base:record:delete`（自检试写后删除） |
@@ -61,6 +61,7 @@
 | 命令 | 作用 |
 | --- | --- |
 | `butler init [--app-id 应用ID] [--create] [--bind 表格链接] [--backstage]` | 建表或绑定、准备后台群；不带参数只自检。首次必须带 `--app-id` |
+| `butler init --tidy` | 删掉旧版本留下的多余列，整理默认显示的列。删列恢复不了 |
 | `butler scan` | 列出有新消息的群，跳过免打扰的 |
 | `butler messages 群ID --out 文件` | 读水位线之后的消息，一次最多约 200 条，最近 5 秒的留到下一轮。`--around 消息ID` 改为读这条前后各 20 条，不影响水位线 |
 | `butler commit 群ID --read 文件 [--summary @文件]` | 写群摘要并推进水位线；读取文件比表里旧时不写 |
@@ -103,7 +104,9 @@
 
 **哪些群不扫**：在飞书里设了免打扰的群（包括里面 @你 的消息，开关后下一轮生效）、忽略的群、外部群、管家自己的群。每轮只看最活跃的前 1000 个群。
 
-**从 0.1 升级**：表格要多几列「群组」，点一下能跳到群。更新插件后在管家单聊里说「初始化管家」，让它执行 `butler init --create` 补列，不会另建表格。不补也能用。已有的行在下次更新时补上群组；旧的「群链接」列不再写，可以自己删。
+**从 0.1 升级**：表格要多几列「群组」，点一下能跳到群。更新插件后在管家单聊里说「初始化管家」，让它执行 `butler init --create` 补列，不会另建表格。不补也能用。已有的行在下次更新时补上群组。
+
+**精简旧表格的列**：旧版本的「群名称」「群名」「处理位置」「群链接」不再使用。在管家单聊里说「整理管家表格」，它会列出要删的列，你同意后执行 `butler init --tidy`：先给已有的行补上群组，再删这些列，最后把不常看的列隐藏。删掉的列恢复不了；隐藏的列在飞书里随时可以调出来，之后你自己的调整不会被改回去。
 
 **内容会去哪**：群消息会交给模型处理，摘要和原文片段写进表格。表格只给你自己和管家应用；不适合处理的群先忽略。扫描的临时文件在 `/tmp/butler/` 下，每轮结束删除。
 

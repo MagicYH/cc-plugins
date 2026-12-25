@@ -22,6 +22,7 @@ import { writeJsonFile } from './files.js';
  * @property {string} [p2p_chat_id] 管家单聊
  * @property {string} [backstage_chat_id] 管家后台群
  * @property {string} botmux_url
+ * @property {string[]} [views_set] 已经设置过显示列的表。0.2.0 之前建的表格没有这一项，由 init --tidy 设置
  * @property {Record<'chats'|'shadows'|'todos'|'mine'|'runs', TableConfig>} tables
  * @property {Partial<typeof DEFAULT_SETTINGS>} settings
  */

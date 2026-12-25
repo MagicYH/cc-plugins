@@ -4,6 +4,7 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
+import { chatNames } from './chat.js';
 import { lacksDecision } from './mine.js';
 import { DIRECT, ENDED, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
 
@@ -42,8 +43,10 @@ async function loggedErrors(ctx, now) {
   const chats = chatIds.length
     ? await ctx.tables.chats.listIn('chat_id', chatIds)
     : [];
+  const names = new Map(chats.filter((c) => c.chat_name).map((c) => [c.chat_id, c.chat_name]));
+  const looked = await chatNames(ctx, chats.filter((c) => !c.chat_name).map((c) => c.chat_id));
   return errors.map(({ code, chat_id: chatId, message, day }) => {
-    const name = chats.find((c) => c.chat_id === chatId)?.chat_name;
+    const name = names.get(chatId) ?? looked.get(chatId);
     return { day, key: chatId ? `${chatId}:${code}` : code, message: name && !message.includes(name) ? `「${name}」：${message}` : message };
   });
 }

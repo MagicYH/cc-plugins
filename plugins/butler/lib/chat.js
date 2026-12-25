@@ -64,6 +64,8 @@ export async function activeChats(run, pageToken) {
   return { chats: data?.chats ?? [], next: data?.has_more ? data.page_token : null };
 }
 
+/** 同时查几个群名。 */
+const NAME_CONCURRENCY = 5;
 const MUTE_BATCH = 100;
 
 /**
@@ -95,4 +97,20 @@ export async function chatPrivacy(run, chatId, { openId, appId }) {
   const ownerIn = users.some((u) => u.member_id === openId);
   const others = users.some((u) => u.member_id !== openId) || bots.some((b) => b.app_id !== appId) || Boolean(data?.truncations?.length);
   return { private: ownerIn && !others, owner_in: ownerIn };
+}
+
+/**
+ * 按群 ID 查群名，给表格里群组列为空的行用。同一次命令里每个群只查一次；查不到时用群 ID 代替，不抛错。
+ * 当前会话就在这个群里时用管家身份：办事群的回合可能拿不到我的授权。
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function chatNames(ctx, chatIds) {
+  const missing = [...new Set(chatIds)].filter((id) => !ctx.nameCache.has(id));
+  for (let i = 0; i < missing.length; i += NAME_CONCURRENCY) {
+    await Promise.all(missing.slice(i, i + NAME_CONCURRENCY).map(async (id) => {
+      const info = await chatInfo(ctx.chatId === id ? ctx.lark.bot : ctx.lark.user, id).catch(() => null);
+      ctx.nameCache.set(id, info?.name || id);
+    }));
+  }
+  return ctx.nameCache;
 }

@@ -1,6 +1,6 @@
 ---
 name: butler-setup
-description: 初始化数字人管家：授权以用户身份读群、新建或绑定多维表格「管家台账」、加文档应用、准备管家后台群、建扫描和巡检两条定时任务、自检。只在管家单聊里由用户本人发起。用户说"初始化管家""配置管家""换了机器，重新绑定管家的表格""检查一下管家配置"，或 butler 命令报 not_initialized 时使用。
+description: 初始化数字人管家：授权以用户身份读群、新建或绑定多维表格「管家台账」、加文档应用、准备管家后台群、建扫描和巡检两条定时任务、自检，以及精简旧表格的多余列。只在管家单聊里由用户本人发起。用户说"初始化管家""配置管家""换了机器，重新绑定管家的表格""检查一下管家配置""整理管家表格"，或 butler 命令报 not_initialized 时使用。
 ---
 
 # 初始化管家
@@ -31,6 +31,7 @@ butler init
 
 - 成功（`action` 为 `checked`）：已经配置过。逐项看 `checks`，再核对第 2、5、6、7 步，只补缺的。
   - `tables` 说缺「群档案.群组」这类列：表格是旧版本建的。执行 `butler init --create` 补列，不会另建表格，也不用重走第 3 步；返回 `reused`，`added` 是补上的列。缺授权时先做第 2 步。
+  - `removable` 不为空：有旧版本留下的多余列，不影响使用。告诉用户一次，他想精简就按文末「整理旧表格」做。
 - `not_initialized`，看 `message`：
   - 「找不到配置」：没有配置过，从第 2 步做起。
   - 「配置 … 缺少」，缺的里面没有 `base_token`：上次建到一半。先做第 2 步，再跳过第 3 步，执行第 4 步的新建命令，它会接着补齐，返回 `reused`，不会再建一个。
@@ -43,7 +44,7 @@ butler init
 权限一次列全，不要分几次让用户点：
 
 ```bash
-SCOPES="im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:table:delete base:field:read base:field:create base:field:update base:view:write_only base:record:update"
+SCOPES="im:chat:read im:chat.members:read im:message:readonly im:message.group_msg:get_as_user base:app:create base:table:read base:table:create base:table:update base:table:delete base:field:read base:field:create base:field:update base:field:delete base:view:read base:view:write_only base:record:update"
 botmux auth check --scope "$SCOPES" --json     # 退出码 0 表示都已就绪，跳过下面这条
 botmux auth request --scope "$SCOPES" --json
 ```
@@ -54,7 +55,9 @@ botmux auth request --scope "$SCOPES" --json
 | 读群成员，显示发送人名字 | `im:chat.members:read` |
 | 读群消息 | `im:message:readonly`、`im:message.group_msg:get_as_user` |
 | 新建表格 | `base:app:create`、`base:table:update`、`base:table:delete`（只用来删新表格自带的空表） |
-| 建表 | `base:table:create`、`base:field:update`、`base:view:write_only`（lark-cli 建表命令要求，不另外调用） |
+| 建表 | `base:table:create`、`base:field:update`、`base:view:write_only`（lark-cli 建表命令要求） |
+| 设置默认显示的列 | `base:view:read`、`base:view:write_only` |
+| 删掉旧版本的多余列（只在用户同意后） | `base:field:delete` |
 | 查表和列、补列 | `base:table:read`、`base:field:read`、`base:field:create` |
 | 写群组列（管家多半不在源群，飞书不让它写） | `base:record:update` |
 
@@ -87,7 +90,7 @@ butler init --app-id "$BOTMUX_LARK_APP_ID" --bind https://acme.feishu.cn/base/Ba
 
 | `action` | 处理 |
 | --- | --- |
-| `created` | 已新建，把 `url` 发给用户 |
+| `created` | 已新建，把 `url` 发给用户。有 `view_errors` 时说一声有的列没隐藏，不影响使用，不用重建 |
 | `bound` | 已绑定。`added` 不为空时告诉用户补了哪些列 |
 | `reused` | 本机已有配置，没有新建，把 `url` 发给用户 |
 | `conflict` | 什么都没改。把 `conflicts` 里的列逐条告诉用户，请他改列类型，改完再执行同一条命令 |
@@ -145,6 +148,28 @@ botmux schedule add "40 9,10,11,12,13,14,15,16,17,18,19 * * *" "【管家巡检�
 - 第一阶段只负责找事、记待办和提醒，不会替他办事。
 - 设了免打扰的群不会扫，包括里面 @他 的消息。
 - 哪些群的内容不适合交给模型处理，现在就说，用 butler-route 技能的「忽略群」设好再等第一次扫描。
+
+## 整理旧表格
+
+删列**恢复不了**，只在用户本人明确同意后做，不要在初始化时顺手执行。
+
+1. 执行 `butler init`，看 `removable`。为空就只会调整显示的列，告诉用户。
+2. 把下面的内容发给用户，**等他明确同意**：
+
+   > 会从表格里删掉这些列：（逐条列出 `removable`）。列里的内容会一起删掉，恢复不了；群名以后看「群组」列。你已经不在的群，「群组」列补不上，删掉后表格里就看不到群名了，只剩群 ID。
+   > 另外会把不常看的列隐藏，只隐藏不删，随时可以调出来。你自己调过第一个表格视图的显示列的话，这次会被覆盖。
+   > 群多时要几分钟，这期间扫描和记待办可能报错，过后会恢复。
+
+3. 做第 2 步授权。
+4. 执行，命令超时设到 10 分钟：
+
+```bash
+butler init --tidy
+```
+
+- `tidied`：告诉用户 `deleted` 删了哪些列，`groups` 里 `filled` 是补上的群组数、`unfilled` 是补不上的。有 `view_errors` 就转告，再执行一次会接着设置。
+- `conflict`：什么都没改，处理同第 4 步。
+- 报错或超时：再执行一次会接着做，做过的会跳过。连续两次失败就停下，把原文告诉用户。
 
 ## 错误处理
 

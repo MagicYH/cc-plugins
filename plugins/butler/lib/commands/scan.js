@@ -2,7 +2,7 @@
 // 结束时间由 log 补；整轮无法继续时在这里写。
 
 import { checkFlags } from '../args.js';
-import { listChats } from '../chat.js';
+import { chatNames, listChats } from '../chat.js';
 import { missingGroupFields } from '../config.js';
 import { ErrorCode } from '../errors.js';
 import { errorEntry, findChats, saveProfiles } from '../scan.js';
@@ -38,9 +38,10 @@ async function scan(ctx, errors) {
   await ctx.state.update((s) => {
     s.last_scan_at = startedAt;
   });
+  const names = await chatNames(ctx, found.picked.filter((c) => !c.name).map((c) => c.chat_id));
   const inChat = (id) => butlerIn?.has(id) ?? found.rows.find((row) => row.chat_id === id)?.butler_in_chat ?? false;
   return {
-    chats: found.picked.map((c) => ({ chat_id: c.chat_id, chat_name: c.name || null, butler_in_chat: inChat(c.chat_id) })),
+    chats: found.picked.map((c) => ({ chat_id: c.chat_id, chat_name: c.name || names.get(c.chat_id), butler_in_chat: inChat(c.chat_id) })),
     deferred: found.deferred.length,
   };
 }

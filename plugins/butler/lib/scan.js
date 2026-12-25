@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ErrorCode } from './errors.js';
-import { activeChats, chatInfo, muteStates } from './chat.js';
+import { activeChats, chatInfo, chatNames, muteStates } from './chat.js';
 import { hasNewer } from './messages.js';
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -38,7 +38,7 @@ function pendingShadows(home) {
   return Object.values(JSON.parse(text));
 }
 
-/** 判断一个群是不是管家自己的：后台群、影子群。 */
+/** 判断一个群是不是管家自己的：后台群、影子群。byName 表示有的影子群只能按群名认。 */
 async function ownChats(ctx) {
   const pending = pendingShadows(ctx.home);
   const ids = new Set([
@@ -48,7 +48,7 @@ async function ownChats(ctx) {
   ]);
   // 不确定是否建成的影子群还没有群 ID，只能按群名排除
   const names = new Set(pending.filter((p) => !p.shadow_chat_id).map((p) => p.name));
-  return (id, name) => ids.has(id) || names.has(name);
+  return { byName: names.size > 0, isOwn: (id, name) => ids.has(id) || names.has(name) };
 }
 
 /** 群档案的按需缓存：群 ID → 行，没有行的是 null。重复的行取最早的一条。 */
@@ -73,15 +73,15 @@ function profileCache(table) {
  * 停扫超过这么久时是上次成功扫描的时间。更早的消息要么以前扫描时处理过，要么是免打扰、忽略期间积压的。
  *
  * @param {Set<string>|null} butlerIn 管家所在的群；null 表示这次没拿到
- * @returns {Promise<{picked: object[], deferred: object[], failed: object[], cleared: string[], rows: object[], names: Map<string,string>, errors: object[]}>}
+ * @returns {Promise<{picked: object[], deferred: object[], failed: object[], cleared: string[], rows: object[], errors: object[]}>}
  *   picked、deferred、failed 每项 {chat_id, name, since}：要处理的、有新消息但排不上的、探测失败的；
- *   cleared 是不用再续读的群 ID；rows 是读到过的群档案行；names 是列群时看到的群名
+ *   cleared 是不用再续读的群 ID；rows 是读到过的群档案行
  */
 export async function findChats(ctx, butlerIn) {
   const { max_chats: maxChats, miss_limit: missLimit, include_external: includeExternal, lookback_days: lookback } = ctx.settings;
   const lark = ctx.lark.user;
   const baseline = Math.min(ctx.now() - lookback * DAY_MS, ctx.state.read().last_scan_at ?? Infinity);
-  const isOwn = await ownChats(ctx);
+  const { byName, isOwn } = await ownChats(ctx);
   const cache = profileCache(ctx.tables.chats);
   cache.add(await ctx.tables.chats.list({
     logic: 'or', conditions: [['unread', '==', true], ['ignored', '==', true], ['butler_in_chat', '==', true]],
@@ -137,8 +137,13 @@ export async function findChats(ctx, butlerIn) {
   let page = await nextPage();
 
   // 欠着的群先处理；水位线最旧的在前，欠的群多于名额时每个群都能轮到
-  const owed = [...cache.rows.values()].filter((row) => row?.unread && !row.ignored && !isOwn(row.chat_id, row.chat_name))
-    .map((row) => ({ chat_id: row.chat_id, name: listed.get(row.chat_id)?.name || row.chat_name, since: row.watermark_ms ?? baseline }))
+  const unread = [...cache.rows.values()].filter((row) => row?.unread && !row.ignored)
+    .map((row) => ({ chat_id: row.chat_id, name: listed.get(row.chat_id)?.name || row.chat_name, since: row.watermark_ms ?? baseline }));
+  if (byName) {
+    const names = await chatNames(ctx, unread.filter((c) => !c.name).map((c) => c.chat_id));
+    for (const c of unread) c.name ||= names.get(c.chat_id);
+  }
+  const owed = unread.filter((c) => !isOwn(c.chat_id, c.name))
     .sort((a, b) => a.since - b.since);
   const owedMuted = await muteStates(lark, owed.map((c) => c.chat_id));
   // 设了免打扰的、查不到状态的（我已不在群里）都不再欠着
@@ -177,7 +182,6 @@ export async function findChats(ctx, butlerIn) {
   return {
     ...found,
     rows: [...cache.rows.values()].filter(Boolean),
-    names: new Map([...listed.values()].filter((c) => c.name).map((c) => [c.chat_id, c.name])),
   };
 }
 
@@ -200,7 +204,7 @@ export async function saveProfiles(ctx, found, butlerIn) {
     for (const row of current.rows.values()) {
       if (!row || row.ignored) continue;
       const id = row.chat_id;
-      const wanted = { chat_name: found.names.get(id) ?? row.chat_name, butler_in_chat: butlerIn ? butlerIn.has(id) : row.butler_in_chat };
+      const wanted = { butler_in_chat: butlerIn ? butlerIn.has(id) : row.butler_in_chat };
       if (owed.has(id)) Object.assign(wanted, { unread: true, watermark_ms: Math.max(row.watermark_ms ?? 0, owed.get(id).since) });
       else if (cleared.has(id)) wanted.unread = false;
       const changed = Object.entries(wanted).filter(([key, value]) => row[key] !== value);
@@ -208,7 +212,7 @@ export async function saveProfiles(ctx, found, butlerIn) {
     }
     if (updates.length) await table.updateMany(updates);
     const creates = [...owed.values()].filter((c) => !current.rows.get(c.chat_id)).map((c) => ({
-      chat_id: c.chat_id, chat_name: c.name || null, watermark_ms: c.since, unread: true, butler_in_chat: butlerIn?.has(c.chat_id) ?? false,
+      chat_id: c.chat_id, watermark_ms: c.since, unread: true, butler_in_chat: butlerIn?.has(c.chat_id) ?? false,
     }));
     if (creates.length) await table.createMany(creates);
   });

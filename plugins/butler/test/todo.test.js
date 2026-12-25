@@ -72,7 +72,7 @@ test('todo add：群消息和直接派的都新建', async () => {
   assert.deepEqual(items.map((i) => [i.result, i.existing]), [['created', []], ['created', []]]);
   assert.deepEqual(items.map((i) => i.id), w.todos.map((r) => r.id));
   assertHas(w.todos[0], {
-    status: '待派发', chat_id: 'oc_pay', chat_name: '支付重构', message_ids: 'om_1', due: parseTime('2026-12-25'), dispatch_count: 0, created_at: NOW,
+    status: '待派发', chat_id: 'oc_pay', chat_group: 'oc_pay', message_ids: 'om_1', due: parseTime('2026-12-25'), dispatch_count: 0, created_at: NOW,
     link: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_pay&position=318',
   });
   assertHas(w.todos[1], { source: '我直接派的', detail: '查下还差哪些服务', chat_id: null, link: null });
@@ -140,7 +140,7 @@ test('去重：引用回复查被引用消息对应的未结束待办；查不�
   w.lark.user = w.lark.bot = async () => { throw new Error('没有权限'); };
   const { items: [created] } = await w.add({ ...GROUP, message_id: 'om_7' });
   assert.equal(created.result, 'created');
-  assertHas(w.todos.at(-1), { chat_name: null, link: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_pay' });
+  assertHas(w.todos.at(-1), { chat_id: 'oc_pay', link: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_pay' });
 });
 
 test('去重：直接派的查同标题未结束；new_reason 跳过提示，但原样重跑不会重复建', async () => {
@@ -319,4 +319,22 @@ test('办事群会话只能改自己的管家待办；单聊、后台群、本�
   assert.equal((await w.run('update', 'B-9D4K', '--progress', 'x')).code, 'not_work_chat');
   assert.equal((await w.add({ ...GROUP, merge_into: 'B-7K2M' })).code, 'not_work_chat');
   assert.equal((await w.add(DIRECT)).items[0].result, 'created');
+});
+
+test('群名：来自群组列；为空时按群 ID 查，同一个群只查一次，已结束的不查，查不到用群 ID', async () => {
+  const w = world({ seed: { todos: [
+    todo({ chat_id: 'oc_pay', chat_name: '群组列里的名字' }), todo({ id: 'B-2', chat_id: 'oc_a' }), todo({ id: 'B-3', chat_id: 'oc_a' }),
+    todo({ id: 'B-4', chat_id: 'oc_gone' }), todo({ id: 'B-5', chat_id: 'oc_done', status: '已完成' }), todo({ id: 'B-6', source: '我直接派的' }),
+  ] } });
+  const asked = [];
+  w.lark.user = async (args) => {
+    asked.push(args.at(-1));
+    if (args.at(-1) === 'oc_gone') throw new Error('不在群里');
+    return { name: '查来的名字' };
+  };
+  const { todos: listed } = await w.run('list');
+  assert.deepEqual(Object.fromEntries(listed.map((t) => [t.id, t.chat_name])), {
+    'B-7K2M': '群组列里的名字', 'B-2': '查来的名字', 'B-3': '查来的名字', 'B-4': 'oc_gone', 'B-5': 'oc_done', 'B-6': undefined,
+  });
+  assert.deepEqual(asked, ['oc_a', 'oc_gone']);
 });

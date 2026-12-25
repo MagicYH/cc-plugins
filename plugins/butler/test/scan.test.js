@@ -43,7 +43,7 @@ function setup({ mine, butler = [], latest = {}, muted = [], left = [] }, seed =
 }
 const ids = (r) => r.out.data.chats.map((c) => c.chat_id);
 
-test('过滤忽略群、后台群、影子群、外部群；刷新「管家在群」和群名；返回的群标待续读', async () => {
+test('过滤忽略群、后台群、影子群、外部群；刷新「管家在群」；返回的群标待续读', async () => {
   const s = setup({
     mine: [
       group('oc_a'), group('oc_ign'), group('oc_back'), group('oc_s1'), group('oc_s2'), group('oc_s3'),
@@ -64,7 +64,7 @@ test('过滤忽略群、后台群、影子群、外部群；刷新「管家在�
     run_id: 'scan-20261224-1010', chats: [{ chat_id: 'oc_a', chat_name: '群oc_a', butler_in_chat: true }], deferred: 0, errors: [],
   });
   assert.deepEqual(s.probed(), ['oc_a', 'oc_b']);
-  assert.deepEqual([s.row('oc_a').chat_name, s.row('oc_a').butler_in_chat, s.row('oc_a').unread], ['群oc_a', true, true]);
+  assert.deepEqual([s.row('oc_a').butler_in_chat, s.row('oc_a').unread], [true, true]);
   assert.deepEqual([s.row('oc_b').butler_in_chat, s.row('oc_b').unread], [false, false]);
   assert.equal(s.tables.chats.rows.length, 3);
   const [run] = s.tables.runs.rows;
@@ -259,4 +259,14 @@ test('表格还没有群组列：照常扫描，并提示去补', async () => {
   assert.deepEqual(ids(r), ['oc_a']);
   assert.equal(r.out.data.errors[0].code, 'table_outdated');
   assert.match(r.out.data.errors[0].message, /群档案\.群组.*初始化管家/);
+});
+
+test('待续读的群不在活跃列表、群组列也空着：按群 ID 查到群名，仍认得出是影子群', async () => {
+  const s = setup({ mine: [], latest: { oc_s: NOW, oc_x: NOW } }, {
+    chats: [{ chat_id: 'oc_s', watermark_ms: NOW - DAY, unread: true }, { chat_id: 'oc_x', watermark_ms: NOW - DAY, unread: true }],
+  }, { pending: [{ key: 'y', shadow_chat_id: '', name: '[影子] 不确定' }] });
+  const user = s.lark.user;
+  s.lark.user = async (args) => (args[1] === 'chats' ? { name: args.at(-1) === 'oc_s' ? '[影子] 不确定' : '支付' } : user(args));
+  const r = await s.scan();
+  assert.deepEqual([ids(r), r.out.data.chats[0].chat_name], [['oc_x'], '支付']);
 });

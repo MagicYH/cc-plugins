@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ButlerError, ErrorCode } from './errors.js';
 
 /** 不带取值的开关参数，出现即为 'true'。 */
-const SWITCHES = ['help', 'create', 'backstage', 'open', 'due', 'here', 'by-me'];
+const SWITCHES = ['help', 'create', 'backstage', 'tidy', 'open', 'due', 'here', 'by-me'];
 
 /**
  * 解析命令行参数。`--key value` 和 `--key=value` 都支持；SWITCHES 里的参数不带取值；其余是位置参数。
