@@ -67,7 +67,7 @@ export async function activeChats(run, pageToken) {
 /** 同时查几个群名。 */
 const NAME_CONCURRENCY = 5;
 const MUTE_BATCH = 100;
-/** 飞书错误码：查免打扰时批里有无效的群 ID，整批被拒。报错里列出 `Invalid ids: [oc_x]`。 */
+/** 飞书错误码：查免打扰时批里有无效的群 ID，整批被拒。报错里列出 `Invalid ids: [oc_x oc_y]`。 */
 const INVALID_IDS = 99992356;
 
 /**
@@ -84,7 +84,7 @@ export async function muteStates(run, chatIds) {
     try {
       return await run(['api', 'POST', '/open-apis/im/v1/chat_user_setting/batch_get_mute_status', '--data', JSON.stringify({ chat_ids: ids })]);
     } catch (e) {
-      const invalid = e.lark?.code === INVALID_IDS ? e.lark.message?.match(/oc_\w+/g) ?? [] : [];
+      const invalid = e.lark?.code === INVALID_IDS ? /Invalid ids: \[([^\]]*)\]/.exec(e.lark.message)?.[1].split(/[\s,]+/) ?? [] : [];
       const valid = ids.filter((id) => !invalid.includes(id));
       if (valid.length === ids.length) throw e;
       return query(valid);
