@@ -18,6 +18,11 @@
       "description": "飞书群消息助理：以用户身份找出有新消息的群、总结群画像、抽取待办，全部写入多维表格"
     },
     {
+      "name": "butler",
+      "source": "./plugins/butler",
+      "description": "数字人管家：跑在 botmux 的管家 Bot 里，定时以用户身份扫群，提取待办、更新群摘要并写入多维表格，在单聊里通知"
+    },
+    {
       "name": "toolkit",
       "source": "./plugins/toolkit",
       "description": "通用工具集：tech-doc（写技术文档）技能、doc-reviewer（文档审阅）subagent 和个人工作规则（会话开始时自动注入）"

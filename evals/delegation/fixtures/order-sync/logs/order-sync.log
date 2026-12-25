@@ -1,0 +1,20 @@
+2026-12-20T09:00:00.000Z INFO  order-sync started, poll every 60000ms
+2026-12-20T09:00:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:00:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:00:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)
+2026-12-20T09:01:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:01:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:01:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)
+2026-12-20T09:02:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:02:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:02:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)
+2026-12-20T09:02:03.000Z WARN  inventory health check slow: 1.8s
+2026-12-20T09:03:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:03:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:03:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)
+2026-12-20T09:04:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:04:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:04:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)
+2026-12-20T09:05:01.300Z WARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms
+2026-12-20T09:05:01.600Z WARN  attempt 2/3 failed: upstream timeout after 30ms (limit 30); retry in 400ms
+2026-12-20T09:05:02.200Z ERROR sync failed: upstream timeout after 31ms (limit 30)

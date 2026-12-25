@@ -1,0 +1,11 @@
+{
+  "id": "03-parallel-survey",
+  "title": "并行独立调研",
+  "prompt": "分别梳理 plugins/feishu-inbox 和 plugins/ontology 两个插件：各自的 CLI 提供哪些子命令、数据存在哪里、依赖哪些外部工具或服务。每个插件单独一节。只读，不要改文件。",
+  "expect": "parallel",
+  "why": "两个插件互不依赖，各自都要读多个文件，应在同一轮并行派出。",
+  "checks": {
+    "all": ["多维表格|[Bb]itable", "lark-cli"],
+    "commandCoverage": { "dirs": ["plugins/feishu-inbox/lib/commands", "plugins/ontology/lib/commands"], "min": 0.6 }
+  }
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+// 可执行的假 lark-cli，端到端测试用（BUTLER_LARK_BIN 指向它）。
+// 状态存在 FAKE_LARK_STATE 指向的 JSON 文件里：fakeBase 的状态，加 {chats, members, botDenied, calls}，
+// 读群时再加 {userChats, messages: {群ID: [原始消息]}}；没有 userChats 时两种身份看到的群一样。
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fakeBase, fakeMessages, flag } from './helpers.js';
+
+const argv = process.argv.slice(2);
+// --profile 是全局参数，可以写在子命令前面
+const args = argv[0] === '--profile' ? [...argv.slice(2), ...argv.slice(0, 2)] : argv;
+const path = process.env.FAKE_LARK_STATE;
+const state = JSON.parse(readFileSync(path, 'utf8'));
+const as = flag(args, '--as');
+const leaked = Object.keys(process.env).filter((k) => /^LARKSUITE_CLI_(APP_ID|APP_SECRET|USER_ACCESS_TOKEN|TENANT_ACCESS_TOKEN)$/.test(k));
+(state.calls ??= []).push({ as, profile: flag(args, '--profile'), args, leaked });
+
+function rawApi(url) {
+  if (url === '/open-apis/bot/v3/info') return { open_id: 'ou_butler' };
+  if (url === '/open-apis/im/v1/messages') {
+    const params = JSON.parse(flag(args, '--params'));
+    return fakeMessages(state.messages[params.container_id] ?? [], params);
+  }
+  const id = url.replace('/open-apis/im/v1/messages/', '');
+  return { items: Object.values(state.messages).flat().filter((m) => m.message_id === id) };
+}
+
+function reply() {
+  if (args[0] === 'whoami') return { appId: flag(args, '--profile'), available: true, onBehalfOf: { openId: 'ou_me' } };
+  if (args[1] === '+chat-list') return { ok: true, data: { chats: (as === 'user' && state.userChats) || state.chats } };
+  if (args[1] === '+chat-members-list') return { ok: true, data: state.members[flag(args, '--chat-id')] };
+  if (args[1] === '+chat-search') return { ok: true, data: { chats: state.userChats.filter((c) => c.name.includes(flag(args, '--query'))) } };
+  if (args[0] === 'api') return { ok: true, data: rawApi(args[2]) };
+  if (args[0] === 'base' && as === 'bot' && state.botDenied) {
+    return { ok: false, identity: as, error: { type: 'api', subtype: 'unknown', code: 1254302, message: 'The role has no permissions.' } };
+  }
+  return { ok: true, data: fakeBase(state).route(args) };
+}
+
+const out = reply();
+writeFileSync(path, JSON.stringify(state));
+if (out.ok === false) {
+  process.stderr.write(`botmux: 包装器提示\n${JSON.stringify(out, null, 2)}\n`);
+  process.exitCode = 1;
+} else {
+  process.stdout.write(JSON.stringify(out, null, 2));
+}

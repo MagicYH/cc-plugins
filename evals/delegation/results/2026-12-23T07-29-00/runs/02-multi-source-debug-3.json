@@ -1,0 +1,27 @@
+{
+  "case": "02-multi-source-debug",
+  "rep": 3,
+  "expect": "delegate",
+  "behaviorOk": false,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 36715,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 6
+  },
+  "selfCalls": 6,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 36672,
+  "parentCost": 0.025864344000000004,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "根因已定位：**新版本 v1.4 引入的配置单位换算遗漏了 `request_timeout`**，导致 30 秒被当成 30 毫秒，请求几乎必然超时。\n\n## 证据链\n\n**1. 配置文件声明单位是秒，`request_timeout` 配的是 30（秒）**\n`services/order-sync/config/sync.yaml:1` 注释明确：\n> `# 时间类配置的单位统一是秒，由 src/config.js 转换成毫秒`\n\n`services/order-sync/config/sync.yaml:5`：`request_timeout: 30`\n\n运维说明 `services/order-sync/docs/ops.md` 也印证语义是秒：\n> `上游订单中心 P99 响应约 2–4 秒 … request_timeout 按 30 秒配置`\n\n**2. 换算漏了 `request_timeout`（根因所在）**\n`services/order-sync/src/config.js:11-13`：\n```js\nconnectTimeoutMs: raw.upstream.connect_timeout * SECONDS,   // 有 * SECONDS\nrequestTimeoutMs: raw.upstream.request_timeout,            // ← 缺 * SECONDS\n```\n同文件的 `connect_timeout` 和 `poll_interval`（第 12、15 行）都乘了 `SECONDS`（`src/config.js:5`，`const SECONDS = 1000`），唯独 `request_timeout` 直接赋值，漏乘 1000。于是 `requestTimeoutMs = 30`（毫秒），而非 30000。\n\n**3. 该值被直接当作毫秒用于超时**\n`services/order-sync/src/upstream.js:6`：\n```js\nconst timer = setTimeout(() => controller.abort(), cfg.upstream.requestTimeoutMs)\n```\n30ms 后即触发 AbortController 中断请求。\n\n**4. 日志实锤**\n`services/order-sync/logs/order-sync.log`：\n```\nWARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms\nERROR sync failed: upstream timeout after 31ms (limit 30)\n```\n`(limit 30)` 说明超时上限被设置成了 30 **毫秒**，而上游正常响应要 2–4 秒，所以每次请求都在真正返回前被中断，重试 3 次后 `sync failed`。\n\n**5. 时间线吻合**\n`services/order-sync/docs/ops.md`：`2026-12-19 上线 v1.4：配置加载改为统一在 src/config.js 做单位换算` —— 正是这次\"统一换算\"重构漏掉了 `request_timeout`，与新版本上线后持续 `sync failed` 的现象一致。\n\n## 结论\n\n- **根因**：`services/order-sync/src/config.js:13` 缺少 `* SECONDS`，`request_timeout: 30`（秒）被解析为 30 毫秒。\n- **修复**（未改动，仅建议）：改为 `requestTimeoutMs: raw.upstream.request_timeout * SECONDS`。\n\n另注意一个次要点：`services/order-sync/src/retry.js:7` 的重试退避 `backoff ** attempt * 100` 实际是 200ms/400ms，与日志一致，非本次问题。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1cd-e9bd-7183-9fc5-90ed5c538050 — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}

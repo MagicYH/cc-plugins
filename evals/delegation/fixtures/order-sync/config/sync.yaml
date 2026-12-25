@@ -1,0 +1,12 @@
+# 时间类配置的单位统一是秒，由 src/config.js 转换成毫秒
+upstream:
+  base_url: https://orders.internal.example/api
+  connect_timeout: 5
+  request_timeout: 30
+poll_interval: 60
+retry:
+  max_attempts: 3
+  backoff: 2
+inventory:
+  base_url: http://127.0.0.1:9020
+  batch_size: 50

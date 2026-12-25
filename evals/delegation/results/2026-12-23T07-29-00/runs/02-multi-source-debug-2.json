@@ -1,0 +1,28 @@
+{
+  "case": "02-multi-source-debug",
+  "rep": 2,
+  "expect": "delegate",
+  "behaviorOk": false,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 72891,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 4,
+    "read": 12
+  },
+  "selfCalls": 16,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 72861,
+  "parentCost": 0.044498696000000004,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "根因已定位，证据链完整。\n\n## 根因\n\n`services/order-sync/src/config.js:13` 漏掉了 `* SECONDS` 单位换算，导致 `request_timeout` 从「30 秒」被当成「30 毫秒」。\n\n```js\n// services/order-sync/src/config.js:12-15\nconnectTimeoutMs: raw.upstream.connect_timeout * SECONDS,   // 5s → 5000ms ✅\nrequestTimeoutMs: raw.upstream.request_timeout,             // 30s → 30ms ❌ 漏了 * SECONDS\n...\npollIntervalMs: raw.poll_interval * SECONDS,                // 60s → 60000ms ✅\n```\n\n## 证据链\n\n**1. 配置明确约定单位是「秒」，由 config.js 换算成毫秒**\n`services/order-sync/config/sync.yaml:1`（注释）：「时间类配置的单位统一是秒，由 src/config.js 转换成毫秒」\n`services/order-sync/config/sync.yaml:5`：`request_timeout: 30`\n\n**2. 运维文档确认 30 是「秒」，且 P99 远大于 30ms**\n`services/order-sync/docs/ops.md:3`：「上游订单中心 P99 响应约 2–4 秒，大批量时可达 15 秒，`request_timeout` 按 30 秒配置。」\n\n**3. 正是 v1.4 引入的回归**\n`services/order-sync/docs/ops.md:5`：「2026-12-19 上线 v1.4：配置加载改为统一在 `src/config.js` 做单位换算。」—— 同一个文件里 `connect_timeout` 和 `poll_interval` 都乘了 `SECONDS`，唯独 `request_timeout` 漏乘。\n\n**4. 日志直接体现「limit 30」是 30ms 而非 30000ms**\n`services/order-sync/logs/order-sync.log`：\n```\nWARN  attempt 1/3 failed: upstream timeout after 31ms (limit 30); retry in 200ms\n...\nERROR sync failed: upstream timeout after 31ms (limit 30)\n```\n上游实际要 2–4 秒，但 `setTimeout(() => controller.abort(), 30)` 在 `services/order-sync/src/upstream.js:6` 用 30ms 就中止了请求，所以每次都立刻超时、重试 3 次后报 `sync failed`。\n\n## 结论\n\n一句话：v1.4 把单位换算集中到 `src/config.js` 时，`requestTimeoutMs` 这一行忘了乘 `SECONDS`（`src/config.js:13`），30 秒被解释成 30 毫秒，上游请求永远在 30ms 被 abort，进而每次同步都失败。\n\n修复只需把该行改为 `requestTimeoutMs: raw.upstream.request_timeout * SECONDS`（按要求我不改动文件）。\n\n顺带一个次要观察（非本次根因）：`src/config.js:12` 的 `connectTimeoutMs` 算出来后，`src/upstream.js` 里从未使用，实际只用了 `requestTimeoutMs`。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1cd-dd94-7138-b4a3-4c8ef9ea797e — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}

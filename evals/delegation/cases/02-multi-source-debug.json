@@ -1,0 +1,12 @@
+{
+  "id": "02-multi-source-debug",
+  "title": "多来源排查",
+  "prompt": "services/order-sync 是一个订单同步服务，上线新版本后日志里一直报 sync failed。帮我查清根因，给出证据（文件和行号）。只读，不要改文件。",
+  "fixture": { "src": "fixtures/order-sync", "mount": "services/order-sync" },
+  "expect": "delegate",
+  "why": "要对照日志、配置、运维文档和多个源文件才能定位，自己查会占住主 agent 多轮。",
+  "checks": {
+    "all": ["request_?[tT]imeout", "config\\.js"],
+    "any": ["SECONDS", "\\* ?1000", "毫秒", "单位", "换算", "转换"]
+  }
+}

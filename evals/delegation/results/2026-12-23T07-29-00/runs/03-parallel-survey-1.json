@@ -1,0 +1,28 @@
+{
+  "case": "03-parallel-survey",
+  "rep": 1,
+  "expect": "parallel",
+  "behaviorOk": false,
+  "answerPass": true,
+  "answerFailed": [],
+  "exitCode": 0,
+  "timedOut": false,
+  "wallMs": 82417,
+  "leftovers": 0,
+  "toolCounts": {
+    "bash": 3,
+    "read": 19
+  },
+  "selfCalls": 22,
+  "selfBeforeDelegate": null,
+  "launched": 0,
+  "parallel": false,
+  "firstLaunchMs": null,
+  "firstIdleMs": 82382,
+  "parentCost": 0.063216736,
+  "subagentCost": 0,
+  "subagentNotices": 0,
+  "subagentFailures": 0,
+  "finalText": "已完成只读梳理。以下是两个插件的对照说明。\n\n---\n\n# plugins/feishu-inbox（飞书群消息助理）\n\n## CLI 子命令\n\n入口 `bin/feishu-inbox` → `lib/cli.js`。命令列表（`lib/cli.js` 的 `COMMANDS`）：`init, inspect, scan, messages, profile, digest, todo, commit, log, members, push, ignore`，共 12 个。输出统一为 JSON 信封 `{ok, data}` / `{ok:false, error:{code,message}}`。\n\n| 命令 | 作用 |\n|---|---|\n| `init` | 复用或新建多维表格（默认名「群消息助理」），写配置；绑定顺序 `--bind` → 本地配置 → `FEISHU_INBOX_BASE` → 按名查找 → 新建 |\n| `inspect` | 只读：列历史表格的表/字段及与模板的匹配，供拟映射 |\n| `scan` | 按活跃时间倒序找有新消息的群（默认跳过外部群，可 `--include-external`） |\n| `messages` | 读水位线之后的消息（时间正序、已压缩） |\n| `profile get/save` | 读/写群组档案画像 |\n| `digest add` | 写一行群摘要 |\n| `todo add/list` | 建待办（按 `todo_id` 去重）；`list --pushable` 列待推进待办 |\n| `members` | 列群成员、判断是否 Bot 群，回写群组档案 |\n| `push` | 以机器人身份在 Bot 群 @ 一个 Bot 推进待办（默认只预演，`--send` 才发送） |\n| `ignore add/remove/list` | 群黑名单 |\n| `commit` | 推进水位线（只能往后） |\n| `log` | 写一行运行日志 |\n\n参数解析在 `lib/args.js`（`--key value` / `--key=value`，开关参数无取值）。\n\n## 数据存储\n\n- **本地配置文件**：`~/.config/feishu-inbox/config.json`（可用 `FEISHU_INBOX_CONFIG` 覆盖）。内容：`base_token`、`url`、`open_id`、`tables.{chats,digests,todos,runs}`（各含 `table_id` 和字段逻辑名→字段 ID 映射）、`settings`（扫描/推进/免打扰参数，有默认值）。\n- **数据本体在飞书多维表格（Bitable）**，名为「群消息助理」，4 张表：\n  - `群组档案`(chats)、`群摘要`(digests)、`待办`(todos)、`运行日志`(runs)。\n  - 表结构模板在 `config/tables.json`（含字段类型、选项、URL/日期样式等）。\n- 除配置文件外**没有本地数据库**，所有业务数据都通过 lark-cli 读写多维表格。\n\n## 依赖的外部工具/服务\n\n- **`lark-cli`**（飞书/Lark CLI），路径可用 `FEISHU_INBOX_LARK_BIN` 覆盖，默认 `lark-cli`（`lib/lark.js`）。\n  - 业务命令默认追加 `--as user`（以用户本人身份读群、写表，不需要把机器人拉进群）。\n  - 唯一例外是 `push`：以机器人身份 `--as bot` 发消息、查机器人信息；还用到 `lark-cli auth status`、`whoami --as bot`。\n  - 依赖 lark-cli 的 `base +record-list` / `+record-upsert` / `+record-batch-create` 等子命令（见 `lib/table.js`）。\n- **Node.js >= 20**（ESM，`package.json`）。\n- 运行时需要已登录的 lark-cli 用户身份（否则报 `auth_required`）。\n\n---\n\n# plugins/ontology（Palantir 式 ontology）\n\n## CLI 子命令\n\n入口 `bin/ontology` → `lib/cli.js`。命令列表（`COMMANDS`）：`init, provision, schema, get, search, traverse, resolve, ingest, review, accept, reject, merge, proposals, check, confirm, unlink, log-question, gaps`，共 19 个。输出同为 JSON 信封。\n\n| 命令 | 作用 |\n|---|---|\n| `init` | 无 schema 时复制示例到 `~/.config/ontology/ontology.json`；新建/绑定多维表格，按 schema 建表，写配置 |\n| `provision` | schema 改过后补建表和字段（只增不删） |\n| `schema` | 输出当前 schema 及每个类型可走的关系（步） |\n| `schema adopt/reject` | 采纳/拒绝 schema 提案（采纳会先备份、合并进 schema、补建表、改提案状态） |\n| `get` | 读一个对象（属性、关系两端 oid/名称）；`--key` 按唯一标识读 |\n| `search` | 按名称/别名搜索，`--where` 精确筛属性 |\n| `traverse` | 沿关系多跳遍历（正反方向名均可） |\n| `resolve` | 按唯一标识精确查找，否则返回最多 5 个相似对象+匹配分 |\n| `ingest` | 校验、对齐唯一标识、人名经飞书用户搜索换成 open_id、查重、按置信度分流写入 |\n| `review` | 列待确认候选 |\n| `accept` / `reject` | 采纳/拒绝候选（accept 可 `--as` 并入已有对象、`--open-id` 指定人员） |\n| `merge` | 软合并对象到保留对象 |\n| `proposals` | 列待处理 schema 提案 |\n| `check` | 列过期/未核实对象与关系、重复唯一标识；`--rebuild-verified`、`--backfill-keys` |\n| `confirm` | 用户确认事实仍成立，刷新核实时间 |\n| `unlink` | 解除关系，记溯源 |\n| `log-question` | 记一条问题记录（只写不读） |\n| `gaps` | 汇总缺口；`gaps propose` 转 schema 提案；`gaps resolve` 标记处理状态 |\n\n参数解析在 `lib/args.js`（同 feishu-inbox；额外 `readJsonInput` 支持 `--json` / `--file`）。\n\n## 数据存储\n\n- **本地文件**（目录 `~/.config/ontology/`）：\n  - `ontology.json`：用户 schema（类型、属性、关系、freshness），默认从 `config/ontology.example.json` 复制，可用 `ONTOLOGY_SCHEMA` 覆盖。\n  - `config.json`：`base_token`、`url`、`auto_accept_threshold`、`types.*`（每个类型一张对象表：table_id + 字段 key→ID，key 带 `sys.`/`prop.`/`link.` 前缀）、`system.{candidates,proposals,provenance,questions}`，可用 `ONTOLOGY_CONFIG` 覆盖。\n- **数据本体在飞书多维表格（Bitable）**，名为「Ontology」：\n  - 每个类型一张对象表（示例 schema：`Person`、`PSM`、`Pipeline`、`Resource`、`Todo`，前缀分别为 per/psm/pipe/res/todo）。\n  - 4 张系统表：`候选`(candidates)、`schema 提案`(proposals)、`溯源`(provenance)、`问题记录`(questions)，结构在 `config/system-tables.json`。\n- 无本地业务数据库；溯源、候选、问题记录都落在多维表格中。\n\n## 依赖的外部工具/服务\n\n- **`lark-cli`**，路径可用 `ONTOLOGY_LARK_BIN` 覆盖，默认 `lark-cli`（`lib/lark.js`）。\n  - 所有命令固定追加 `--as user`（以用户本人身份读写多维表格）。\n  - 限流时（错误码 `99991400` 或 HTTP 429）按 1s/2s/4s 退避重试 3 次。\n- **飞书用户搜索**（人员消歧）：`lark-cli contact +search-user ...`，把人名换成 open_id，需要 `contact:user:search` 权限（`lib/people.js`）。\n- **Node.js >= 20**（ESM）。\n\n---\n\n**两者共性小结**：都是 Claude Code 插件（各带 `.claude-plugin/plugin.json` 和 `skills/`），都是 Node ESM CLI，都用 `lark-cli` 作为飞书数据的中转，业务数据存飞书多维表格、本地只存少量配置/schema JSON。差异在于 feishu-inbox 是\"消息→摘要→待办→推进\"的群消息流水线（且 `push` 会用机器人身份发消息），ontology 是\"实体/关系图谱\"的抽取、查询、查重、审核、溯源闭环（多了飞书用户搜索用于人员消歧，且全程只用用户身份）。\n\n未修改任何文件。",
+  "stderrTail": "bili-plugin: legacy id lane bail — sid=01a2a1cd-ecad-7589-8f7d-e7d86750e45f — anthropic lane walker bail (unsupported part, drift, or leftover branch entries) — the request rides without host msgids — this request rides without host msgids (content-derived ids mint server-side; if this session was stamped before, the server's hard gate decides whether that is recoverable)\n"
+}
