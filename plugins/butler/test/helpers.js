@@ -175,6 +175,9 @@ export async function runCli(argv, env, deps) {
   }
 }
 
+/** 单测里消息 om_N 的发送时间：2026-12-24 零点（北京时间）后第 N 分钟。 */
+export const minuteOf = (id) => String(parseTime('2026-12-24') + (Number(id.slice(3)) || 0) * 60_000);
+
 /** 查免打扰的接口：muted 是免打扰的群，left 是我已不在的群。 */
 export function fakeMute(args, { muted = [], left = [] } = {}) {
   const { chat_ids: ids } = JSON.parse(flag(args, '--data'));
@@ -187,9 +190,21 @@ export function fakeMute(args, { muted = [], left = [] } = {}) {
 
 export const isMuteCall = (args) => args[2] === '/open-apis/im/v1/chat_user_setting/batch_get_mute_status';
 
-/** 读群消息的原始接口：按秒筛选、排序和分页。messages 是一个群的原始消息，params 是 --params 的内容。 */
+/** 话题里的回复：有话题 ID 和话题内位置，读群时不返回。 */
+const isReply = (m) => Boolean(m.thread_id) && m.thread_message_position !== undefined;
+
+/**
+ * 读群消息的原始接口：按秒筛选、排序和分页。messages 是一个群的原始消息，params 是 --params 的内容。
+ * 读话题（container_id_type 为 thread）时返回第一条和全部回复，不支持按时间筛选。
+ */
 export function fakeMessages(messages, params) {
-  if (params.only_thread_root_messages !== true) throw new Error('缺少 only_thread_root_messages');
+  if (params.container_id_type === 'thread') {
+    if (params.start_time || params.end_time || params.only_thread_root_messages) throw new Error('话题不支持这些参数');
+    messages = messages.filter((m) => m.thread_id === params.container_id);
+  } else {
+    if (params.only_thread_root_messages !== true) throw new Error('缺少 only_thread_root_messages');
+    messages = messages.filter((m) => !isReply(m));
+  }
   const sec = (m) => Math.floor(Number(m.create_time) / 1000);
   const dir = params.sort_type === 'ByCreateTimeAsc' ? 1 : -1;
   const all = messages.filter((m) => !params.start_time || sec(m) >= Number(params.start_time)).sort((a, b) => dir * (sec(a) - sec(b)));

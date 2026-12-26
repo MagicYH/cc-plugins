@@ -152,7 +152,7 @@ function endScan(w, ids, counts) {
 
 const SUMMARY = `## 群用途与参与者\n支付重构项目协调群\n## 关键引用\n- 李强问退款失败原因 ${Q_REFUND}`;
 
-test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 → 用户答复 → 忽略群 → 重跑不重复', () => {
+test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 → 用户答复 → 重跑不重复 → 自动关闭 → 忽略群', () => {
   const w = world();
   initialize(w);
 
@@ -211,7 +211,7 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   assert.equal(w.sh(route.block('notice.md')).code, 0);
   assert.match(w.state().sent[0], /^要你处理 2 件：\n/);
   const newIds = { 'M-4T9X': reply, 'M-9C3D': decision.id };
-  assert.deepEqual(w.ok(done.replace(' --closed M-2F8H', ''), newIds), { new: 2, closed: 0, ask: 0, errors: 0 });
+  assert.deepEqual(w.ok(done.replace(' --closed M-2F8H,B-9D4K', ''), newIds), { new: 2, closed: 0, ask: 0, errors: 0 });
   assert.equal(w.ok(route.block('"kind": "巡检"')).run_id, 'patrol-20261224-1040');
   assert.deepEqual(report(), { new: [], closed: [], ask: [], errors: [] });
 
@@ -222,7 +222,7 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   assert.deepEqual(closed.closed.map((m) => m.id), [reply]);
   assert.deepEqual(closed.ask.map((m) => Object.keys(m)), [['id', 'title', 'message']]);
   assert.equal(closed.ask[0].id, decision.id);
-  const marked = w.ok(`${done.replace('--new M-4T9X,M-9C3D ', '')} --ask M-9C3D`, { 'M-2F8H': reply, 'M-9C3D': decision.id });
+  const marked = w.ok(`${done.replace('--new M-4T9X,M-9C3D ', '').replace(',B-9D4K', '')} --ask M-9C3D`, { 'M-2F8H': reply, 'M-9C3D': decision.id });
   assert.deepEqual(marked, { new: 0, closed: 1, ask: 1, errors: 0 });
 
   // ---------- 用户在单聊里说 ----------
@@ -289,6 +289,59 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   w.ok(commit, retry.ids);
   assert.equal(w.rows('chats')[0].summary, oldSummary);
   endScan(w, retry.ids, { chats: 1, messages: 1, todos_added: 0, mine_added: 0 });
+
+  // ---------- 自动关闭：群里引用回复；没有新消息的群，看话题 ----------
+  const threadsOut = scan.line('butler threads --out');
+  const threadsDone = scan.line('butler threads --done');
+  const closeLine = scan.line('butler mine update');
+  const closeTodo = (id, evidence) => `butler todo update ${id} --status 已完成 --result 你已答复 --evidence-message ${evidence}`;
+  // PAY：followUp 转成待回复，我在群里引用原消息答复
+  w.save('/tmp/butler/mine.json', JSON.stringify({ kind: '待回复', title: '答复退款进展', reason: '要你回话', draft: '查到了', from_todo: followUp }));
+  const { id: waitingReply } = w.ok('butler mine add --json @/tmp/butler/mine.json');
+  // ORDER：没有新消息，我在原消息的话题里答复
+  w.setState((s) => {
+    s.messages[PAY].push({ ...message(PAY, 'om_7a31c0de', '查到了，都是渠道超时', 2, 'ou_me'), parent_id: 'om_again' });
+    s.messages[ORDER].push(
+      { ...message(ORDER, 'om_ddl', '@_user_1 DDL 审批下', 45), thread_id: 'omt_ddl' },
+      { ...message(ORDER, 'om_approved', '已审批', 3, 'ou_me'), thread_id: 'omt_ddl', thread_message_position: 1 },
+    );
+  });
+  w.save('/tmp/butler/ddl.json', JSON.stringify([{ ...example, chat_id: ORDER, message_id: 'om_ddl', title: '审批 DDL' }]));
+  const ddl = w.ok('butler todo add --json @/tmp/butler/ddl.json').items[0].id;
+
+  const closing = startScan(w);
+  assert.deepEqual(closing.chats, [PAY]);
+  const threads = w.ok(threadsOut, closing.ids);
+  assert.deepEqual([threads.chats.map((c) => [c.chat_id, c.replies]), threads.errors], [[[ORDER, 1]], []]);
+  assert.equal(w.ok(read, closing.ids).count, 1);
+  w.save(`${DIR}/${PAY}-close-1.txt`, '你已答复：都是渠道超时', closing.ids);
+  const onWaiting = { ...closing.ids, 'M-4T9X': waitingReply };
+  assert.equal(w.ok(closeLine, onWaiting).todo_status, '已完成');
+  // 提交前中断后重跑：同一条依据再关一次也算成功
+  assert.equal(w.ok(closeLine, onWaiting).todo_status, '已完成');
+  w.ok(commit.replace(/ --summary.*/, ''), closing.ids);
+  const inThread = { ...closing.ids, [PAY]: ORDER };
+  const [thread] = JSON.parse(readFileSync(w.real(`${DIR}/${PAY}-threads.json`, inThread), 'utf8')).threads;
+  assert.deepEqual([thread.todos, thread.messages.map((m) => [m.id, m.from_me])], [[ddl], [['om_approved', true]]]);
+  w.ok(closeTodo(ddl, 'om_approved'));
+  w.ok(threadsDone, inThread);
+  endScan(w, closing.ids, { chats: 1, messages: 1, todos_added: 0, mine_added: 0, closed: 2 });
+
+  const autoClosed = report().closed;
+  assert.deepEqual(autoClosed.map((c) => [c.id, c.result]), [[followUp, '你已答复：都是渠道超时'], [ddl, '你已答复']]);
+  assert.match(autoClosed[0].evidence_link, /openChatId=oc_5ad11d72b830411d72b836c20&position=318$/);
+  assert.match(autoClosed[1].evidence_link, /thread_position=1$/);
+  assert.equal(w.ok(done.replace('--new M-4T9X,M-9C3D ', ''), { 'M-2F8H': followUp, 'B-9D4K': ddl }).closed, 2);
+
+  // 重开后再扫：看过的不再给；看到哪的记录丢了会再给一遍，但不能用同一条关掉
+  say('butler todo update B-7K2M --status 进行中 --reason "用户说还没解决"', { 'B-7K2M': ddl });
+  const reopened = startScan(w);
+  assert.deepEqual([reopened.chats, w.ok(threadsOut, reopened.ids).chats], [[], []]);
+  const statePath = join(w.home, 'state.json');
+  writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, 'utf8')), threads: {} }));
+  assert.deepEqual(w.ok(threadsOut, reopened.ids).chats.map((c) => c.chat_id), [ORDER]);
+  w.fails(closeTodo(ddl, 'om_approved'), 'invalid_args');
+  assert.equal(w.rows('todos').find((t) => t.id === ddl).status, '进行中');
 
   // ---------- 忽略群 ----------
   const search = JSON.parse(w.sh(route.block('+chat-search')).stdout);

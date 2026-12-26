@@ -19,7 +19,7 @@ function rawApi(url) {
   if (url === '/open-apis/bot/v3/info') return { open_id: 'ou_butler' };
   if (url === '/open-apis/im/v1/messages') {
     const params = JSON.parse(flag(args, '--params'));
-    return fakeMessages(state.messages[params.container_id] ?? [], params);
+    return fakeMessages(params.container_id_type === 'thread' ? Object.values(state.messages).flat() : state.messages[params.container_id] ?? [], params);
   }
   const id = url.replace('/open-apis/im/v1/messages/', '');
   return { items: Object.values(state.messages).flat().filter((m) => m.message_id === id) };

@@ -46,17 +46,25 @@ export async function fetchMessage(run, messageId) {
  * 230110 是消息已被删除，说明它存在过，不算在内。
  */
 const NO_SUCH_MESSAGE = [99992354, 230001];
+const DELETED = 230110;
+
+/** 这条消息肯定读不到了，再试也没用：不存在，或已被删除。 */
+export const isGone = (e) => [...NO_SUCH_MESSAGE, DELETED].includes(e.lark?.code);
 
 /**
  * 核对一条消息，并取它的直达链接。先用我的身份取，失败再用 Bot 身份。不抛错。
  * @param {import('./cli.js').Context} ctx
  * @param {string|null} chatId 消息应该在的群；没有就只核对消息是否存在
- * @returns {Promise<{problem: string|null, link: string|null, parent_id: string|null}>}
- *   problem 是能断定的问题：消息不存在，或不在这个群。网络、限频、无权限等查不到结论时为 null，链接退回群链接。
+ * @returns {Promise<{problem: string|null, link: string|null, parent_id: string|null, created_at: number|null, error: Error|null}>}
+ *   problem 是能断定的问题：消息不存在，或不在这个群。网络、限频、无权限等查不到结论时为 null，链接退回群链接，
+ *   error 是用我的身份取时的错误。
  */
 export async function checkMessage(ctx, chatId, messageId) {
   const fallback = chatId ? chatLink(chatId) : null;
-  const result = (problem, item) => ({ problem, link: (item && linkOf(item)) || fallback, parent_id: item?.parent_id || null });
+  let error = null;
+  const result = (problem, item) => ({
+    problem, link: (item && linkOf(item)) || fallback, parent_id: item?.parent_id || null, created_at: Number(item?.create_time) || null, error,
+  });
   for (const run of [ctx.lark.user, ctx.lark.bot]) {
     try {
       const item = await fetchMessage(run, messageId);
@@ -65,6 +73,7 @@ export async function checkMessage(ctx, chatId, messageId) {
       return result(null, item);
     } catch (e) {
       if (NO_SUCH_MESSAGE.includes(e.lark?.code)) return result(`消息 ${messageId} 不存在`);
+      error ??= e;
     }
   }
   return result(null);

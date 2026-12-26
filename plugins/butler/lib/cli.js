@@ -10,7 +10,7 @@ import { createState } from './state.js';
 import { createTables } from './table.js';
 import { withLock } from './lock.js';
 
-const COMMANDS = ['init', 'chat', 'scan', 'messages', 'commit', 'log', 'todo', 'mine', 'report'];
+const COMMANDS = ['init', 'chat', 'scan', 'threads', 'messages', 'commit', 'log', 'todo', 'mine', 'report'];
 /** 没有配置也能运行的命令：ctx.config 可能为 null。其余命令没有配置时直接报 not_initialized。 */
 const CONFIG_OPTIONAL = ['init', 'report'];
 
@@ -21,6 +21,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
   init --tidy                                                             删掉旧版本留下的多余列，整理显示的列
   chat set <群ID> --ignore true|false                                     忽略或恢复一个群
   scan                                                                    列出有新消息的群
+  threads --out <目录> | --done <文件>                                    读未结束待办所在话题的新回复；处理完后标记看过
   messages <群ID> --out <文件> [--around <消息ID>]                        读消息
   commit <群ID> --read <文件> [--summary @<文件>]                         写摘要和水位线
   log --json @<文件>                                                      写运行日志

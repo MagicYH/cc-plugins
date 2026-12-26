@@ -6,6 +6,7 @@ import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
 import { chatNames } from './chat.js';
 import { lacksDecision } from './mine.js';
+import { checkMessage } from './message-link.js';
 import { DIRECT, ENDED, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
 
 const HOUR = 3600_000;
@@ -69,6 +70,22 @@ async function scanErrors(ctx, now) {
   return errors;
 }
 
+/** 同时核对几条依据的链接。 */
+const LINK_CONCURRENCY = 5;
+
+/** 结束的事项加上依据消息的直达链接；取不到就用群链接，我亲口说的和在表格里手工关的没有链接。 */
+async function closedItems(ctx, rows) {
+  const items = [];
+  for (let i = 0; i < rows.length; i += LINK_CONCURRENCY) {
+    items.push(...await Promise.all(rows.slice(i, i + LINK_CONCURRENCY).map(async (row) => {
+      const { id, status, title, result, close_evidence: evidence, chat_id: chatId } = row;
+      const auto = /^om_\w+$/.test(evidence ?? '');
+      return { id, status, title, result, close_evidence: evidence, evidence_link: auto ? (await checkMessage(ctx, chatId, evidence)).link : null };
+    })));
+  }
+  return items;
+}
+
 /** 编号 → 管家待办。 */
 async function todosById(ctx, ids) {
   const unique = [...new Set(ids.filter(Boolean))];
@@ -107,13 +124,12 @@ export async function listReport(ctx) {
   // 派到哪个群由单聊会话先问我，问过就记在 asked 里；之后没定下来的每天再问一次
   const unplaced = (await todos.list([['status', '==', '待派发'], ['source', '==', DIRECT], ['work_chat_id', 'empty']], byAge)).filter((t) => asked[t.id]);
 
-  const closedItem = ({ id, status, title, close_evidence: evidence }) => ({ id, status, title, close_evidence: evidence });
   return {
     new: added.map(({ id, kind, title }) => ({ id, kind, title })),
-    closed: [
+    closed: await closedItems(ctx, [
       ...closedTodos,
       ...closedMine.filter((m) => !waiting.some((w) => w.id === m.id) && !(linked.has(m.from_todo) && isEnded(linked.get(m.from_todo)))),
-    ].map(closedItem),
+    ]),
     ask: [
       ...waiting.map(({ id, title }) => ({ id, title, message: '你在表格里关了这条待决定，但没写结论，结论是什么？' })),
       ...unplaced.map(({ id, title }) => ({ id, title, message: '有几个相近的群，还没定派到哪个' })),
