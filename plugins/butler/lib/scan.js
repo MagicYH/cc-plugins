@@ -17,7 +17,7 @@ const MAX_PAGES = 10;
 const PROBE_CONCURRENCY = 5;
 
 /** 飞书错误码：无权进行本次操作。可能只是这一个群不让读，不代表整个授权失效。 */
-const NO_PERMISSION = 230027;
+export const NO_PERMISSION = 230027;
 
 /** 日志和返回值里的一条错误。原文可能很长，截断后再存。 */
 export const errorEntry = (e, chatId) => ({

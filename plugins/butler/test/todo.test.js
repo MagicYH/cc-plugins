@@ -6,7 +6,7 @@ import { parseTime } from '../lib/time.js';
 import { buildContext } from '../lib/cli.js';
 import { ButlerError } from '../lib/errors.js';
 import { TRANSITIONS, checkTransition, newIds } from '../lib/todo.js';
-import { fakeLark, memoryTables, runCli, tempEnv } from './helpers.js';
+import { fakeLark, memoryTables, minuteOf, runCli, tempEnv } from './helpers.js';
 
 /** actual 里这几个字段的值要和 expected 一致。 */
 function assertHas(actual, expected) {
@@ -27,7 +27,7 @@ function world({ seed = {}, replies = {}, chatId, onWrite, now = NOW, api } = {}
   const lark = fakeLark((args) => {
     const id = args[2]?.split('/').at(-1);
     if (args[0] === 'api' && api) return api(id);
-    return args[0] === 'api' ? { items: [{ message_id: id, chat_id: 'oc_pay', message_position: 318, parent_id: replies[id] }] } : { name: '支付重构' };
+    return args[0] === 'api' ? { items: [{ message_id: id, chat_id: 'oc_pay', create_time: minuteOf(id), message_position: 318, parent_id: replies[id] }] } : { name: '支付重构' };
   });
   const run = async (...argv) => {
     const { code, out } = await runCli(['todo', ...argv], env, { lark, tables, now: () => now });
@@ -96,10 +96,10 @@ test('todo add：任何一项不合法，整批不写', async () => {
   assert.equal(w.todos.length, 1);
 });
 
-test('来源和依据的消息不存在、不在源群：整批不写；查不到结论的放行', async () => {
+test('来源和依据的消息不存在、不在源群：整批不写；查不到结论的，新增放行，自动关闭不放行', async () => {
   const other = { om_other: { items: [{ message_id: 'om_other', chat_id: 'oc_other' }] }, om_none: new ButlerError('lark_error', 'x', { code: 99992354 }), om_limit: new ButlerError('lark_error', 'x', { code: 99991400 }) };
-  const api = (id) => other[id] ?? { items: [{ message_id: id, chat_id: 'oc_pay' }] };
-  const seed = { todos: [todo({ chat_id: 'oc_pay' }), todo({ id: 'B-9D4K', source: '我直接派的' })] };
+  const api = (id) => other[id] ?? { items: [{ message_id: id, chat_id: 'oc_pay', create_time: minuteOf(id) }] };
+  const seed = { todos: [todo({ chat_id: 'oc_pay', message_ids: 'om_1' }), todo({ id: 'B-9D4K', source: '我直接派的' })] };
   for (const id of ['om_other', 'om_none']) {
     const w = world({ seed, api });
     const before = structuredClone(w.todos);
@@ -114,10 +114,13 @@ test('来源和依据的消息不存在、不在源群：整批不写；查不�
   const w = world({ seed, api });
   assert.equal((await w.add({ ...GROUP, message_id: 'om_limit' })).items[0].result, 'created');
   assert.equal(w.todos.at(-1).link, 'https://applink.feishu.cn/client/chat/open?openChatId=oc_pay');
-  assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_limit')).status, '已取消');
-  // 直接派的没有源群，只核对存在
-  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_none')).code, 'invalid_args');
-  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_other')).status, '已取消');
+  assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_limit')).code, 'lark_error');
+  assert.equal(w.todos[0].status, '进行中');
+  assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--by-me', '--evidence-message', 'om_limit')).status, '已取消');
+  // 直接派的没有源群，不能靠群消息关闭；我亲口说的只核对依据存在
+  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_2')).code, 'invalid_args');
+  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--by-me', '--evidence-message', 'om_none')).code, 'invalid_args');
+  assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--by-me', '--evidence-message', 'om_other')).status, '已取消');
 });
 
 test('去重：同一条消息查两张表，不论是否结束；消息 ID 精确匹配', async () => {
@@ -269,7 +272,7 @@ test('todo update：参数和状态规则', async () => {
 });
 
 test('todo update：进展、等别人、收到材料、重开', async () => {
-  const w = world({ seed: { todos: [todo()] } });
+  const w = world({ seed: { todos: [todo({ chat_id: 'oc_pay', message_ids: 'om_1' })] } });
   await w.run('update', 'B-7K2M', '--progress', '查到 28 笔');
   assertHas(w.todos[0], { progress: '2026-12-24 10:09 查到 28 笔', dispatch_count: 0, status: '进行中', updated_at: NOW });
   await w.run('update', 'B-7K2M', '--status', '等别人', '--review-at', '2026-12-25 10:00');
@@ -284,6 +287,46 @@ test('todo update：进展、等别人、收到材料、重开', async () => {
   assertHas(w.todos[0], { status: '进行中', dispatched_at: null, dispatch_count: 0, closed_reported_at: null, result: null, close_evidence: null });
   assert.match(w.todos[0].progress, /重开：还有两笔（之前的结果：渠道超时）$/);
   assert.deepEqual((await w.run('list', '--due')).todos.map((t) => t.id), ['B-7K2M']);
+});
+
+test('自动关闭：依据要晚于最后一条来源消息；查不到时间就不关', async () => {
+  const seed = { todos: [todo({ chat_id: 'oc_pay', message_ids: 'om_1\nom_5' })] };
+  const w = world({ seed });
+  const close = (id) => w.run('update', 'B-7K2M', '--status', '已完成', '--result', '李强说解决了', '--evidence-message', id);
+  for (const id of ['om_3', 'om_5']) assert.equal((await close(id)).code, 'invalid_args', id);
+  assert.equal(w.todos[0].status, '进行中');
+  assert.equal((await close('om_6')).status, '已完成');
+
+  // 已删除的消息再试也没用，是 invalid_args；其他失败可以重试，原样报错误码
+  for (const [broken, code, expected] of [['om_6', 230110, 'invalid_args'], ['om_5', 230110, 'invalid_args'], ['om_5', 99991400, 'lark_error']]) {
+    const bad = world({ seed, api: (id) => (id === broken ? new ButlerError('lark_error', '限频', { code }) : { items: [{ message_id: id, chat_id: 'oc_pay', create_time: minuteOf(id) }] }) });
+    assert.equal((await bad.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_6')).code, expected);
+    assert.equal(bad.todos[0].status, '进行中');
+  }
+});
+
+test('自动关闭：同一条依据重跑返回成功，中途崩溃能补完；重开后只认重开之后的消息', async () => {
+  let crash = true;
+  const w = world({
+    seed: { todos: [todo({ status: '等我处理', mine_id: 'M-4T9X', chat_id: 'oc_pay', message_ids: 'om_1' })], mine: [mine({ chat_id: 'oc_pay', message_ids: 'om_1' })] },
+    onWrite: (table) => { if (crash && table === 'mine') throw new Error('崩溃'); },
+  });
+  const close = (id) => w.run('update', 'B-7K2M', '--status', '已取消', '--result', '李强说不用了', '--evidence-message', id);
+  assert.equal((await close('om_9')).code, 'internal');
+  crash = false;
+  assert.deepEqual(await close('om_9'), { id: 'B-7K2M', status: '已取消', closed_mine: 'M-4T9X' });
+  const after = structuredClone([w.todos, w.mine]);
+  assert.deepEqual(await close('om_9'), { id: 'B-7K2M', status: '已取消', closed_mine: null });
+  assert.deepEqual([w.todos, w.mine], after);
+  assert.equal((await close('om_10')).code, 'invalid_transition');
+
+  await w.run('update', 'B-7K2M', '--status', '进行中', '--reason', '还要做');
+  // 重开在 10:09，也就是第 609 分钟
+  for (const id of ['om_9', 'om_10', 'om_609']) assert.match((await close(id)).message, /早于 B-7K2M 最近一次重开/);
+  assert.equal((await close('om_610')).status, '已取消');
+  // 在表格里直接改回来的没有重开记录，看留下的依据
+  w.todos[0].status = '待派发';
+  assert.equal((await close('om_610')).code, 'invalid_args');
 });
 
 test('复查次数满了不能再等', async () => {

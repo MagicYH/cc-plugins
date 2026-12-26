@@ -65,12 +65,13 @@ description: 管家单聊里的一切：收用户直接派的任务并记下、�
 | 「M-4T9X 不用管了」 | `butler mine update M-4T9X --status 已取消 --reason "用户说不用处理了" --by-me` |
 | 「B-7K2M 我自己弄完了」 | `butler todo update B-7K2M --status 已完成 --result "你已自己处理" --by-me` |
 | 「B-7K2M 取消」 | `butler todo update B-7K2M --status 已取消 --by-me` |
-| 「重开 M-4T9X」 | `butler mine reopen M-4T9X --reason "用户说还没解决"` |
+| 「重开 M-4T9X」「M-4T9X 关错了」 | `butler mine reopen M-4T9X --reason "用户说还没解决"` |
 | 「重开 B-7K2M」 | `butler todo update B-7K2M --status 进行中 --reason "用户说还没解决"` |
 
 - 类型是 `待决定` 的，完成时必须有 `--decision`。用户只说「M-4T9X 好了」没说结论，先问结论。`--decision` 写清选了什么，不只写字母，如 `"选 A：唯一索引"`。
 - 结束 M 时，关联的管家待办由命令一起处理，不用再单独更新；结束 B 时，它未结束的 M 也会一并结束。按返回的 `todo_status`、`closed_mine` 告诉用户结果。
 - 给出决定后管家待办会变成 `进行中`，但第一阶段没有人去办。告诉用户「决定已记下，派活功能还没上线，不会自动往下办」。重开 B 也一样。
+- 重开之前的群消息不会再把它关掉，之后有新的证据才会。
 - 重开 M 可能生成新编号，把返回的 `id` 告诉用户。新编号会在下次巡检里当作新待办再列一次。
 
 | 错误码 | 处理 |
@@ -130,10 +131,15 @@ cat > "$DIR/notice.md" <<'TEXT'
 1. M-4T9X 待回复｜支付重构｜李强问周五能否给出联调时间
    拟稿：同意：可以，周五下班前给到。／不同意：周五来不及，我下周一给你准确时间。
    原消息：https://applink.feishu.cn/client/chat/open?openChatId=oc_5ad11d72b830411d72b836c20&position=318
-   请直接引用回复，不要回在话题里
+   引用这条回复，或在它的话题里回复，我下次扫描会自动关闭
 2. M-9C3D 待决定｜订单中台｜幂等用唯一索引还是 Redis 锁
    A 唯一索引（推荐）：不加组件，要改表；B Redis 锁：不改表，要处理锁过期
-已结束 1 件：M-2F8H 审批退款权限申请
+已结束 2 件：
+1. M-2F8H 审批退款权限申请｜你说已审批
+   依据：https://applink.feishu.cn/client/chat/open?openChatId=oc_5ad11d72b830411d72b836c20&position=402
+2. B-9D4K 补退款监控｜李强说不用了
+   依据：https://applink.feishu.cn/client/chat/open?openChatId=oc_5ad11d72b830411d72b836c20&position=405
+关错了就回「重开 M-2F8H」
 TEXT
 botmux send --content-file "$DIR/notice.md"
 rm -rf "$DIR"
@@ -142,7 +148,8 @@ rm -rf "$DIR"
 写法：
 
 - `report list` 的 `new` 只有编号、类型和标题，拟稿、选项、原因、原消息链接从 `butler mine list --open` 里取。
-- `待回复` 带拟稿和原消息链接，提醒直接引用回复、不要回在话题里：话题里的回复管家看不到。发完在单聊说一声「M-4T9X 已回」就会关闭；第一阶段不会自己发现。
+- `待回复` 带拟稿和原消息链接，提醒引用原消息回复，或在它的话题里回复：下次扫描看到就会自动关闭，最多晚约 2 小时。想马上关，在单聊说一声「M-4T9X 已回」。没引用时，内容看不出答的是哪件事就不会自动关。
+- `closed`：每条写编号、标题、`result`（凭什么关，照写，太长就概括），有 `evidence_link` 的附上「依据：」链接，最后写怎么重开，编号用本次真实的。没有 `evidence_link` 的是用户在表格里手工关的，只写编号和标题。`待决定` 自动记下的结论也在这里，注明「已按你在群里说的记下：选 A」。
 - `待决定` 带选项、各自的影响和推荐项。
 - `亲自办` 写清要做的动作和原因。
 - `ask`：每项是 `id`、`title`、`message`，把编号、标题和 `message` 里的问题发给用户。第一阶段只有一种：在表格里关了「待决定」却没写结论。用户答复后执行 `butler mine update M-9C3D --status 已完成 --decision "选 A：唯一索引" --by-me` 补上，已经关了也能补。
@@ -154,7 +161,7 @@ rm -rf "$DIR"
 **发送成功后**才执行，只带本次说过的编号；没有的参数省略，多个用逗号分隔：
 
 ```bash
-butler report done --new M-4T9X,M-9C3D --closed M-2F8H
+butler report done --new M-4T9X,M-9C3D --closed M-2F8H,B-9D4K
 ```
 
 `--ask` 填 `ask` 里的编号，`--errors` 填 `errors` 里的 `key`。发送失败就不标记，下一轮会补报。
