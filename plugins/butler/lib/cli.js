@@ -18,6 +18,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
 
 命令：
   init [--app-id <App ID>] [--create | --bind <表格链接>] [--backstage]   建表或绑定、准备后台群；不带参数只自检
+  init --tidy                                                             删掉旧版本留下的多余列，整理显示的列
   chat set <群ID> --ignore true|false                                     忽略或恢复一个群
   scan                                                                    列出有新消息的群
   messages <群ID> --out <文件> [--around <消息ID>]                        读消息
@@ -42,6 +43,8 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
  * @property {import('./lark.js').Lark|null} lark config 为 null 时也为 null
  * @property {(appId: string) => import('./lark.js').Lark} createLark
  * @property {ReturnType<typeof createTables>|null} tables 表格仓库，Bot 身份；config 为 null 时也为 null
+ * @property {string[]} groupErrors 群组列写不进去的说明，由 tables 追加
+ * @property {Map<string, string>} nameCache 本次命令查过的群名，见 chatNames
  * @property {ReturnType<typeof createState>} state
  * @property {ReturnType<typeof createBotmux>} botmux
  * @property {(name: string, fn: () => any) => Promise<any>} withLock 持有 <本机目录>/<name>.lock 执行 fn，可重入
@@ -72,6 +75,8 @@ export function buildContext(command, env, deps = {}) {
     tables: null,
     state: createState(home, withWriteLock),
     botmux: deps.botmux ?? createBotmux(env),
+    groupErrors: [],
+    nameCache: new Map(),
     withLock: lock,
     withWriteLock,
   };
@@ -83,7 +88,10 @@ export function buildContext(command, env, deps = {}) {
   }
   ctx.settings = mergeSettings(ctx.config.settings);
   ctx.lark = ctx.createLark(ctx.config.app_id);
-  ctx.tables = deps.tables ?? createTables(ctx.lark.bot, ctx.config, template, withWriteLock);
+  ctx.tables = deps.tables ?? createTables(ctx.lark.bot, ctx.config, template, withWriteLock, {
+    groupRun: ctx.lark.user,
+    onGroupError: (message) => ctx.groupErrors.push(message),
+  });
   return ctx;
 }
 

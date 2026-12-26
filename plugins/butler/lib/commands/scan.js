@@ -2,9 +2,10 @@
 // 结束时间由 log 补；整轮无法继续时在这里写。
 
 import { checkFlags } from '../args.js';
-import { listChats } from '../chat.js';
-import { hasNewer } from '../messages.js';
-import { errorEntry, probeChats, sourceChats, syncProfiles } from '../scan.js';
+import { chatNames, listChats } from '../chat.js';
+import { missingGroupFields } from '../config.js';
+import { ErrorCode } from '../errors.js';
+import { errorEntry, findChats, saveProfiles } from '../scan.js';
 import { formatTime } from '../time.js';
 
 /** 新建运行日志行。运行 ID 精确到分钟，同一分钟再跑一次时加序号。 */
@@ -19,27 +20,28 @@ async function startRun(ctx) {
 }
 
 async function scan(ctx, errors) {
-  const listed = await listChats(ctx.lark.user);
+  const startedAt = ctx.now();
+  const lacking = missingGroupFields(ctx.config, ctx.template);
+  if (lacking.length) {
+    errors.push({ code: ErrorCode.TABLE_OUTDATED, message: `表格还没有群组列（${lacking.join('、')}），不能点击跳转到群。在管家单聊里说「初始化管家」即可补上，其余功能不受影响` });
+  }
   let butlerIn = null;
   try {
-    butlerIn = new Set((await listChats(ctx.lark.bot, 'create_time')).map((c) => c.chat_id));
+    butlerIn = new Set((await listChats(ctx.lark.bot)).map((c) => c.chat_id));
   } catch (e) {
     errors.push(errorEntry({ code: e.code, message: `以管家身份列群失败，本轮没有刷新「管家在群」：${e.message}` }));
   }
-  const profiles = await syncProfiles(ctx, await sourceChats(ctx, listed), butlerIn);
-  const found = await probeChats(
-    profiles,
-    (p) => hasNewer(ctx.lark.user, p.chat_id, p.watermark_ms),
-    { maxChats: ctx.settings.max_chats, missLimit: ctx.settings.miss_limit },
-  );
+  const found = await findChats(ctx, butlerIn);
   errors.push(...found.errors);
-  // 返回的群也先标上，commit 读完才清除：中途失败的群下一轮自动优先
-  await ctx.tables.chats.updateMany([
-    ...[...found.picked, ...found.deferred, ...found.failed].filter((p) => !p.unread).map((p) => ({ record_id: p.record_id, unread: true })),
-    ...found.read.map((p) => ({ record_id: p.record_id, unread: false })),
-  ]);
+  await saveProfiles(ctx, found, butlerIn);
+  if (ctx.groupErrors.length) errors.push({ code: ErrorCode.TABLE_OUTDATED, message: ctx.groupErrors[0] });
+  await ctx.state.update((s) => {
+    s.last_scan_at = startedAt;
+  });
+  const names = await chatNames(ctx, found.picked.filter((c) => !c.name).map((c) => c.chat_id));
+  const inChat = (id) => butlerIn?.has(id) ?? found.rows.find((row) => row.chat_id === id)?.butler_in_chat ?? false;
   return {
-    chats: found.picked.map((p) => ({ chat_id: p.chat_id, chat_name: p.chat_name, butler_in_chat: p.butler_in_chat })),
+    chats: found.picked.map((c) => ({ chat_id: c.chat_id, chat_name: c.name || names.get(c.chat_id), butler_in_chat: inChat(c.chat_id) })),
     deferred: found.deferred.length,
   };
 }

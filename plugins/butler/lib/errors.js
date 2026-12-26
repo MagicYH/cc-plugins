@@ -31,6 +31,7 @@ export const ErrorCode = Object.freeze({
   SHADOW_LEFT: 'shadow_left',
   SHADOW_NOT_PRIVATE: 'shadow_not_private',
   SHADOW_OWNER_LEFT: 'shadow_owner_left',
+  TABLE_OUTDATED: 'table_outdated',
   LARK_ERROR: 'lark_error',
   INTERNAL: 'internal',
 });

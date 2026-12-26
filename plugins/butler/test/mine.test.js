@@ -62,7 +62,7 @@ test('mine add：由管家待办转来，来源信息带过去，B 改为等我�
     assert.deepEqual(out, { result: 'created', id: w.mine[0].id, from_todo: 'B-7K2M', todo_status: '等我处理', existing: [] });
     assert.match(out.id, /^M-/);
     assertHas(w.mine[0], {
-      status: '待处理', from_todo: 'B-7K2M', source: '群消息', chat_id: 'oc_pay', chat_name: '支付重构', message_ids: 'om_1', link: 'https://x/1',
+      status: '待处理', from_todo: 'B-7K2M', source: '群消息', chat_id: 'oc_pay', message_ids: 'om_1', link: 'https://x/1',
       evidence: '什么原因', owner_basis: '@我请求', draft: '渠道超时', after_done: '等别人', review_at: parseTime('2026-12-26 10:00'), reported_at: null,
     });
     assertHas(w.todos[0], { status: '等我处理', mine_id: out.id });

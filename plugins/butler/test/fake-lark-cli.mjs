@@ -2,8 +2,8 @@
 // 可执行的假 lark-cli，端到端测试用（BUTLER_LARK_BIN 指向它）。
 // 状态存在 FAKE_LARK_STATE 指向的 JSON 文件里：fakeBase 的状态，加 {chats, members, botDenied, calls}，
 // 读群时再加 {userChats, messages: {群ID: [原始消息]}}；没有 userChats 时两种身份看到的群一样。
-import { readFileSync, writeFileSync } from 'node:fs';
-import { fakeBase, fakeMessages, flag } from './helpers.js';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { fakeBase, fakeMessages, fakeMute, flag, isMuteCall } from './helpers.js';
 
 const argv = process.argv.slice(2);
 // --profile 是全局参数，可以写在子命令前面
@@ -15,6 +15,7 @@ const leaked = Object.keys(process.env).filter((k) => /^LARKSUITE_CLI_(APP_ID|AP
 (state.calls ??= []).push({ as, profile: flag(args, '--profile'), args, leaked });
 
 function rawApi(url) {
+  if (isMuteCall(args)) return fakeMute(args, state);
   if (url === '/open-apis/bot/v3/info') return { open_id: 'ou_butler' };
   if (url === '/open-apis/im/v1/messages') {
     const params = JSON.parse(flag(args, '--params'));
@@ -37,7 +38,9 @@ function reply() {
 }
 
 const out = reply();
-writeFileSync(path, JSON.stringify(state));
+// 换名写入：并行的另一个进程不会读到写了一半的文件
+writeFileSync(`${path}.${process.pid}`, JSON.stringify(state));
+renameSync(`${path}.${process.pid}`, path);
 if (out.ok === false) {
   process.stderr.write(`botmux: 包装器提示\n${JSON.stringify(out, null, 2)}\n`);
   process.exitCode = 1;

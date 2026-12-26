@@ -22,6 +22,7 @@ import { writeJsonFile } from './files.js';
  * @property {string} [p2p_chat_id] 管家单聊
  * @property {string} [backstage_chat_id] 管家后台群
  * @property {string} botmux_url
+ * @property {string[]} [views_set] 已经设置过显示列的表。0.2.0 之前建的表格没有这一项，由 init --tidy 设置
  * @property {Record<'chats'|'shadows'|'todos'|'mine'|'runs', TableConfig>} tables
  * @property {Partial<typeof DEFAULT_SETTINGS>} settings
  */
@@ -78,7 +79,14 @@ export function mergeSettings(settings = {}) {
   return { ...DEFAULT_SETTINGS, ...settings };
 }
 
-/** 列出配置里缺的项；空数组表示完整。 */
+/** 表格里还没有的群组列，「表.列」的中文名。0.2.0 之前建的表没有，缺了照常使用，只是不写群组。 */
+export function missingGroupFields(config, template) {
+  return Object.entries(template.tables).flatMap(([key, def]) => Object.entries(def.fields)
+    .filter(([name, field]) => field.mirror && !config.tables[key].fields[name])
+    .map(([, field]) => `${def.name}.${field.name}`));
+}
+
+/** 列出配置里缺的项；空数组表示完整。缺群组列不算，见 missingGroupFields。 */
 export function configProblems(config, template) {
   const problems = ['app_id', 'open_id', 'base_token'].filter((key) => !config[key]);
   for (const [key, def] of Object.entries(template.tables)) {
@@ -87,8 +95,8 @@ export function configProblems(config, template) {
       problems.push(`tables.${key}`);
       continue;
     }
-    for (const field of Object.keys(def.fields)) {
-      if (!table.fields?.[field]) problems.push(`tables.${key}.fields.${field}`);
+    for (const [field, { mirror }] of Object.entries(def.fields)) {
+      if (!mirror && !table.fields?.[field]) problems.push(`tables.${key}.fields.${field}`);
     }
   }
   return problems;

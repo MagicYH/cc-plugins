@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadTemplate } from '../lib/config.js';
 import { ButlerError } from '../lib/errors.js';
 import { createGroup } from '../lib/botmux.js';
-import { fakeBase, fakeLark, runCli, sampleConfig, tempEnv } from './helpers.js';
+import { fakeBase, fakeLark, fakeMute, isMuteCall, runCli, sampleConfig, tempEnv } from './helpers.js';
 
 const template = loadTemplate();
 const P2P = { BOTMUX_CHAT_TYPE: 'p2p', BOTMUX_CHAT_ID: 'oc_p2p', BOTMUX_LARK_APP_ID: 'cli_butler' };
@@ -204,4 +204,175 @@ test('createGroup：有群 ID 就算建成；明确失败和不能确定分开',
     { stderr: '建群失败: timeout of 30000ms exceeded' },
     { stderr: '建群失败: Request failed with status code 502' },
   ]) await assert.rejects(make(r), { code: 'shadow_unknown' });
+});
+
+test('0.1 建的表格没有群组列：命令照常能用；自检提示补列，--create 只补列，不动旧的群链接列和已有内容', async () => {
+  const removed = [];
+  const base = await builtBase((tables) => {
+    for (const t of Object.values(tables)) {
+      const [kept, gone] = [t.fields.filter((f) => f.type !== 'group_chat'), t.fields.filter((f) => f.type === 'group_chat')];
+      removed.push(...gone);
+      t.fields = kept;
+    }
+    tables.chats.fields.push({ id: 'fldLink', name: '群链接', type: 'text' });
+    tables.chats.records.push({ id: 'recOld', cells: { [tables.chats.fields[0].id]: 'oc_1', fldLink: '[a](https://a)' } });
+  });
+  assert.equal(removed.length, 6);
+  const env = tempEnv(null, P2P);
+  const lark = fakeLark(base.route);
+  const url = `https://x.feishu.cn/base/${base.state.base}`;
+  await runCli(['init', '--app-id', 'cli_butler', '--bind', url], env, { lark });
+  // 换成升级前的配置和表格：没有群组列
+  const old = config(env);
+  for (const [key, def] of Object.entries(template.tables)) {
+    for (const [name, field] of Object.entries(def.fields)) if (field.mirror) delete old.tables[key].fields[name];
+  }
+  writeFileSync(join(env.BUTLER_HOME, 'config.json'), JSON.stringify(old));
+  for (const t of base.state.tables) t.fields = t.fields.filter((f) => f.type !== 'group_chat');
+  base.state.writes.length = 0;
+
+  assert.equal((await runCli(['chat', 'set', 'oc_1', '--ignore', 'true'], env, { lark })).out.ok, true);
+  const check = (await runCli(['init'], env, { lark })).out.data.checks.find((c) => c.name === 'tables');
+  assert.match(check.hint, /缺 群档案\.群组.*butler init --create/);
+  const { out } = await runCli(['init', '--create'], env, { lark });
+  assert.deepEqual([out.data.action, out.data.added.sort()], ['reused', ['影子群.影子群', '影子群.绑定源群', '我的待办.源群', '管家待办.办事群', '管家待办.源群', '群档案.群组']]);
+  assert.ok(!base.state.writes.includes('+table-create'));
+  assert.ok(lark.calls.every((c) => !c.args.some((a) => a.includes('mirror'))));
+  const { chats } = Object.fromEntries(Object.entries(template.tables).map(([k, d]) => [k, base.state.tables.find((t) => t.name === d.name)]));
+  assert.equal(chats.records[0].cells.fldLink, '[a](https://a)');
+});
+
+// ---------- 精简旧表格的列 ----------
+
+const VISIBLE = Object.fromEntries(Object.values(template.tables).filter((d) => d.visible).map((d) => [d.name, d.visible.map((f) => d.fields[f].name)]));
+
+/**
+ * 旧版本建的表格：带多余的列，群组列缺着，群档案有 rows 行。left 是我已不在的群，denied 是写入时才被拒的群。
+ * calls(名字) 是某个命令的调用次数，fail 可以让某些调用出错。
+ */
+async function oldBase({ rows = 3, left = [], denied = [] } = {}) {
+  const id = (i) => `oc_${i}`;
+  const base = await builtBase((t) => {
+    for (const table of Object.values(t)) table.fields = table.fields.filter((f) => f.type !== 'group_chat');
+    for (const key of ['chats', 'todos', 'mine']) t[key].fields.push({ id: `old_${key}`, name: '群名称', type: 'text' });
+    t.chats.fields.push({ id: 'old_link', name: '群链接', type: 'text' }, { id: 'my_note', name: '我的备注', type: 'text' });
+    t.shadows.fields.push({ id: 'old_shadow', name: '群名', type: 'text' });
+    t.todos.fields.push({ id: 'old_place', name: '处理位置', type: 'select' });
+    t.chats.records = Array.from({ length: rows }, (_, i) => ({ id: `rec_${i}`, cells: { [t.chats.fields[0].id]: id(i), old_chats: `群${i}` } }));
+  });
+  base.state.views = {};
+  base.state.denied = denied;
+  const w = { base, fail: () => null };
+  w.lark = fakeLark((args, as) => {
+    const error = w.fail(args, as);
+    if (error) return error;
+    if (isMuteCall(args)) return fakeMute(args, { left });
+    return args[1] === '+chat-list' ? { chats: [] } : args[1] === '+chat-members-list' ? PRIVATE : base.route(args);
+  });
+  w.env = tempEnv(null, P2P);
+  w.run = async (...argv) => (await runCli(['init', ...argv], w.env, { lark: w.lark })).out;
+  w.table = (name) => base.state.tables.find((t) => t.name === name);
+  w.columns = (name) => w.table(name).fields.map((f) => f.name);
+  w.calls = (name) => w.lark.calls.filter((c) => c.args[1] === name).length;
+  /** 已补上群组的群 ID */
+  w.grouped = () => {
+    const column = w.table('群档案').fields.find((f) => f.name === '群组').id;
+    return w.table('群档案').records.map((r) => r.cells[column]?.[0].id).filter(Boolean);
+  };
+  await w.run('--app-id', 'cli_butler', '--bind', 'bascnOld');
+  base.state.writes.length = 0;
+  w.lark.calls.length = 0;
+  // 群组列在绑定时已补上，去掉才是升级前的样子
+  for (const t of base.state.tables) t.fields = t.fields.filter((f) => f.type !== 'group_chat');
+  return w;
+}
+
+const OLD_COLUMNS = ['群档案.群名称', '群档案.群链接', '影子群.群名', '管家待办.群名称', '管家待办.处理位置', '我的待办.群名称'];
+
+test('--create 新建的表格直接设好显示列；失败不影响建表，重跑接着设，设过的不再动', async () => {
+  const w = world();
+  const route = w.base.route;
+  let broken = true;
+  w.lark = fakeLark((args) => (broken && args[1] === '+view-set-visible-fields' && args.includes(w.base.state.tables[1]?.id)
+    ? new ButlerError('lark_error', '视图改不了') : route(args)));
+  const env = tempEnv(null, P2P);
+  const { out } = await runCli(['init', '--app-id', 'cli_butler', '--create'], env, w);
+  assert.equal(out.data.action, 'created');
+  assert.deepEqual([out.data.view_errors.length, out.data.removable, config(env).views_set], [1, [], ['chats', 'todos', 'mine']]);
+  assert.match(out.data.view_errors[0], /影子群.*视图改不了/);
+  broken = false;
+  w.base.state.views = {};
+  assert.equal((await runCli(['init', '--create'], env, w)).out.data.view_errors, undefined);
+  assert.deepEqual(w.base.state.views, { 影子群: VISIBLE['影子群'] });
+  assert.ok(!w.lark.calls.some((c) => c.args[1] === '+field-delete'));
+  for (const def of Object.values(template.tables)) if (def.visible) assert.equal(def.visible[0], Object.keys(def.fields)[0]);
+});
+
+test('--tidy：补列、补群组值、删旧列、设显示列；重跑不再改；--create、--bind 和自检都不删列', async () => {
+  const w = await oldBase({ left: ['oc_1'] });
+  assert.deepEqual((await w.run()).data.removable, OLD_COLUMNS);
+  assert.deepEqual((await w.run('--create')).data.removable, OLD_COLUMNS);
+  assert.deepEqual([w.calls('+field-delete'), w.base.state.views], [0, {}]);
+  for (const t of w.base.state.tables) t.fields = t.fields.filter((f) => f.type !== 'group_chat');
+
+  const { data } = await w.run('--tidy');
+  assert.deepEqual([data.action, data.added.length, data.groups, data.deleted, data.removable], ['tidied', 6, { filled: 2, unfilled: 1 }, OLD_COLUMNS, []]);
+  assert.deepEqual(w.grouped(), ['oc_0', 'oc_2']);
+  assert.ok(w.columns('群档案').includes('我的备注'));
+  assert.deepEqual(w.base.state.views, VISIBLE);
+  assert.ok(w.lark.calls.every((c) => c.args[1] !== '+field-delete' || (c.as === 'user' && c.args.includes('--yes'))));
+
+  w.base.state.views = {};
+  const again = (await w.run('--tidy')).data;
+  assert.deepEqual([again.action, again.groups, again.deleted, w.base.state.views], ['tidied', { filled: 0, unfilled: 1 }, [], {}]);
+});
+
+test('--tidy：只删名称和类型都对得上的列；类型冲突、绑错表格、授权换了人时什么都不改', async () => {
+  const w = await oldBase();
+  w.table('管家待办').fields.find((f) => f.name === '处理位置').type = 'text';
+  const { data } = await w.run('--tidy');
+  assert.ok(!data.deleted.includes('管家待办.处理位置') && w.columns('管家待办').includes('处理位置'));
+
+  const cases = [
+    [(o) => { o.table('管家待办').fields.find((f) => f.name === '状态').type = 'text'; }, (out) => out.data.action, 'conflict'],
+    [(o) => { o.table('群档案').fields.shift(); }, (out) => out.error.code, 'invalid_args'],
+    [(o) => { o.lark.whoami = async () => ({ appId: 'cli_butler', available: true, onBehalfOf: { openId: 'ou_other' } }); }, (out) => out.error.code, 'auth_required'],
+  ];
+  for (const [change, read, expected] of cases) {
+    const o = await oldBase();
+    change(o);
+    assert.equal(read(await o.run('--tidy')), expected);
+    assert.deepEqual(o.base.state.writes, []);
+  }
+  assert.equal((await w.run('--tidy', '--create')).error.code, 'invalid_args');
+});
+
+test('--tidy：补群组值出错就停，不删列；重跑接着补', async () => {
+  const w = await oldBase({ rows: 250 });
+  let batches = 0;
+  w.fail = (args) => (args[1] === '+record-batch-update' && ++batches === 2 ? new ButlerError('lark_error', '断网') : null);
+  assert.match((await w.run('--tidy')).error.message, /断网/);
+  assert.deepEqual([w.grouped().length, w.calls('+field-delete'), w.calls('+view-set-visible-fields')], [200, 0, 0]);
+  const { data } = await w.run('--tidy');
+  assert.deepEqual([data.groups, data.deleted], [{ filled: 50, unfilled: 0 }, OLD_COLUMNS]);
+
+  // 删到一半断了，重跑只删剩下的
+  const o = await oldBase();
+  let deletes = 0;
+  o.fail = (args) => (args[1] === '+field-delete' && ++deletes === 3 ? new ButlerError('lark_error', '断网') : null);
+  assert.equal((await o.run('--tidy')).error.code, 'lark_error');
+  assert.deepEqual((await o.run('--tidy')).data.deleted, OLD_COLUMNS.slice(2));
+});
+
+test('--tidy：5200 行只要一百多次调用；写入被拒时对半找出坏的行；被拒太多就停，不删列', async () => {
+  const w = await oldBase({ rows: 5200, left: ['oc_7', 'oc_4000'], denied: ['oc_9', 'oc_3333'] });
+  const { data } = await w.run('--tidy');
+  assert.deepEqual(data.groups, { filled: 5196, unfilled: 4 });
+  assert.ok(!w.grouped().includes('oc_9'));
+  assert.ok(w.lark.calls.length < 200, `调用了 ${w.lark.calls.length} 次`);
+
+  const bad = await oldBase({ rows: 100, denied: Array.from({ length: 100 }, (_, i) => `oc_${i}`) });
+  assert.match((await bad.run('--tidy')).error.message, /太多行/);
+  assert.equal(bad.calls('+field-delete'), 0);
+  assert.ok(bad.lark.calls.length < 100);
 });

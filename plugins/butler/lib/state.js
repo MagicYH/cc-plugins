@@ -1,4 +1,4 @@
-// state.json：控制每天只问一次、只报一次。丢了最多多说一遍，所以读不出来就当空的。
+// state.json：控制每天只问一次、只报一次，并记下最近一次扫描的时间。丢了最多多说一遍、少回看几天，所以读不出来就当空的。
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { writeJsonFile } from './files.js';
  * @typedef {Object} ButlerState
  * @property {Record<string,string>} asked 编号 → 最近一次追问我的日期（YYYY-MM-DD）
  * @property {Record<string,string>} error_reported 「群 ID:错误码」或错误码 → 最近一次通知的日期
+ * @property {number|null} last_scan_at 最近一次成功的扫描的开始时间；没有档案行的群从这里往前回看
  */
 
 /**
@@ -22,7 +23,7 @@ export function createState(home, withLock) {
     try {
       raw = JSON.parse(readFileSync(path, 'utf8'));
     } catch { /* 不存在或损坏 */ }
-    return { asked: raw?.asked ?? {}, error_reported: raw?.error_reported ?? {} };
+    return { asked: raw?.asked ?? {}, error_reported: raw?.error_reported ?? {}, last_scan_at: raw?.last_scan_at ?? null };
   };
   return {
     read,

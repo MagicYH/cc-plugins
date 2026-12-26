@@ -4,6 +4,8 @@
 //
 // open_id 取自 `whoami --as user`，它同时返回授权所属的应用，可以核对 open_id 确实属于管家应用。
 //
+// 删列只在 --tidy 里做，--create 和 --bind 不删任何列：删了恢复不了，要我先同意。
+//
 // 单聊 ID 取自 BOTMUX_CHAT_ID：lark-cli 不能以 Bot 身份列单聊；以我的身份列出的单聊只给出对方类型和 ID，
 // 帮助里没有说明 Bot 单聊如何对应到应用，所以不用。会话类型看 botmux 同时注入的 BOTMUX_CHAT_TYPE，
 // 只在它是 p2p、且 BOTMUX_LARK_APP_ID 就是管家应用时才采用。
@@ -12,10 +14,10 @@ import { ButlerError, ErrorCode } from '../errors.js';
 import { checkFlags, requireFlag } from '../args.js';
 import { DEFAULT_BOTMUX_URL, configProblems, readConfig, requireConfig, writeConfig } from '../config.js';
 import { userOpenId } from '../lark.js';
-import { alignBase, createBase, inspectBase, missingNames, parseBaseToken } from '../provision.js';
+import { alignBase, createBase, dropRetired, inspectBase, missingNames, parseBaseToken, retiredNames, setViews } from '../provision.js';
 import { createTables } from '../table.js';
 import { createGroup } from '../botmux.js';
-import { chatPrivacy, chatState, listChats } from '../chat.js';
+import { chatPrivacy, chatState, listChats, muteStates } from '../chat.js';
 
 const BACKSTAGE_NAME = '[管家后台]';
 
@@ -49,18 +51,57 @@ async function provision(ctx, lark, appId, bindTo) {
     if (bindTo !== undefined) {
       action = 'bound';
       config.base_token = parseBaseToken(bindTo);
+      if (config.base_token !== old?.base_token) delete config.views_set;
       if (config.base_token !== old?.base_token || !config.url) config.url = /^https?:/.test(bindTo) ? bindTo : null;
     } else if (old?.base_token) {
       action = 'reused';
     } else {
       action = 'created';
-      Object.assign(config, await createBase(lark.user, ctx.template));
+      Object.assign(config, await createBase(lark.user, ctx.template), { views_set: [] });
       writeConfig(ctx.home, config);
     }
     const { tables, added, conflicts } = await alignBase(lark.user, config.base_token, ctx.template);
     if (conflicts.length) return { action: 'conflict', url: config.url, added, conflicts };
     writeConfig(ctx.home, { ...config, tables });
-    return { action, url: config.url, added: action === 'created' ? [] : added, conflicts };
+    // 只管自己新建的表格；以前建的没有 views_set，由 --tidy 处理
+    const viewErrors = action !== 'bound' && config.views_set ? await ensureViews(ctx, lark) : [];
+    return { action, url: config.url, added: action === 'created' ? [] : added, conflicts, viewErrors };
+  });
+}
+
+/** 给还没设置过显示列的表设置一次并记下来，返回没设置成的原因。在写锁里调用。 */
+async function ensureViews(ctx, lark) {
+  const config = readConfig(ctx.home);
+  const { done, errors } = await setViews(lark.user, config.base_token, config.tables, ctx.template, config.views_set ?? []);
+  writeConfig(ctx.home, { ...config, views_set: done });
+  return errors;
+}
+
+/**
+ * 整理旧版本建的表格：补列 → 给已有的行补群组值 → 删掉不用的列 → 设置显示列。
+ * 群名以后只从群组列来，所以补群组值中途出错就停下，不删列。每一步都能重跑，做过的会跳过。
+ */
+async function tidy(ctx, lark) {
+  return ctx.withWriteLock(async () => {
+    const config = readConfig(ctx.home);
+    const openId = await userOpenId(lark, config.app_id);
+    if (openId !== config.open_id) throw new ButlerError(ErrorCode.AUTH_REQUIRED, `当前授权的用户 ${openId} 和配置里的 ${config.open_id} 不是同一个人`);
+    const { tables, added, conflicts } = await alignBase(lark.user, config.base_token, ctx.template);
+    if (conflicts.length) return { action: 'conflict', url: config.url, added, conflicts };
+    writeConfig(ctx.home, { ...config, tables });
+
+    const stores = createTables(lark.bot, { ...config, tables }, ctx.template, ctx.withWriteLock, { groupRun: lark.user });
+    // 查免打扰的接口只返回我所在的群，借它一次筛 100 个
+    const accessible = async (chatIds) => new Set((await muteStates(lark.user, chatIds)).keys());
+    const groups = { filled: 0, unfilled: 0 };
+    for (const key of Object.keys(ctx.template.tables)) {
+      const { filled, unfilled } = await stores[key].fillMissingGroups(accessible);
+      groups.filled += filled;
+      groups.unfilled += unfilled;
+    }
+    const deleted = await dropRetired(lark.user, config.base_token, ctx.template);
+    const viewErrors = await ensureViews(ctx, lark);
+    return { action: 'tidied', url: config.url, added, conflicts, groups, deleted, viewErrors };
   });
 }
 
@@ -76,7 +117,7 @@ async function ensureBackstage(ctx, lark) {
       }
     }
     // 按创建时间翻页才不会漏群，漏了就会重复建
-    const same = (await listChats(lark.bot, 'create_time')).filter((c) => c.name === BACKSTAGE_NAME);
+    const same = (await listChats(lark.bot)).filter((c) => c.name === BACKSTAGE_NAME);
     let chatId = null;
     for (const c of same) {
       // 别人也能建同名群并拉管家进来，所以只复用我在里面、且没有别人的
@@ -95,9 +136,13 @@ async function ensureBackstage(ctx, lark) {
   });
 }
 
-/** 逐项自检。每项 {name, ok, hint?}；检查本身出错算不通过，不中断其他项。 */
+/**
+ * 逐项自检。每项 {name, ok, hint?}；检查本身出错算不通过，不中断其他项。
+ * removable 是旧版本留下、可以用 --tidy 删掉的列，不影响使用，不算问题。
+ */
 async function selfCheck(ctx, lark, config) {
   const checks = [];
+  let removable = [];
   const check = async (name, fn) => {
     let hint;
     try {
@@ -114,6 +159,7 @@ async function selfCheck(ctx, lark, config) {
   });
   await check('tables', async () => {
     const r = await inspectBase(lark.user, config.base_token, ctx.template);
+    removable = retiredNames(r, ctx.template);
     const problems = [...missingNames(r, ctx.template).map((n) => `缺 ${n}`), ...r.conflicts];
     if (problems.length) return `${problems.join('；')}。处理类型冲突后执行 butler init --create 补齐，不会另建表格`;
     const stale = Object.entries(r.tables).some(([key, t]) => t.table_id !== config.tables[key].table_id
@@ -137,18 +183,20 @@ async function selfCheck(ctx, lark, config) {
     const { private: ok } = await chatPrivacy(lark.bot, config.backstage_chat_id, { openId: config.open_id, appId: config.app_id });
     if (!ok) return `「${BACKSTAGE_NAME}」里应当只有你和管家，请检查群成员`;
   });
-  return checks;
+  return { checks, removable };
 }
 
 export async function run(ctx, positionals, flags) {
-  checkFlags(flags, ['app-id', 'create', 'bind', 'backstage']);
+  checkFlags(flags, ['app-id', 'create', 'bind', 'backstage', 'tidy']);
   for (const name of ['app-id', 'bind']) {
     if (flags[name] !== undefined) requireFlag(flags, name);
   }
-  for (const name of ['create', 'backstage']) {
+  for (const name of ['create', 'backstage', 'tidy']) {
     if (flags[name] !== undefined && flags[name] !== 'true') throw new ButlerError(ErrorCode.INVALID_ARGS, `--${name} 不带取值，收到：${flags[name]}`);
   }
-  if (flags.create && flags.bind) throw new ButlerError(ErrorCode.INVALID_ARGS, '--create 和 --bind 只能选一个');
+  if ([flags.create, flags.bind, flags.tidy].filter((v) => v !== undefined).length > 1) {
+    throw new ButlerError(ErrorCode.INVALID_ARGS, '--create、--bind、--tidy 只能选一个');
+  }
   const old = readConfig(ctx.home);
   const appId = flags['app-id'] ?? old?.app_id;
 
@@ -165,12 +213,18 @@ export async function run(ctx, positionals, flags) {
   }
 
   const lark = ctx.createLark(appId);
+  if (flags.tidy) {
+    result = await tidy(ctx, lark);
+    if (result.action === 'conflict') return { ...output(result), checks: [] };
+  }
   const p2p = currentP2p(ctx.env, appId);
   if (p2p && p2p !== readConfig(ctx.home).p2p_chat_id) {
     await ctx.withWriteLock(() => writeConfig(ctx.home, { ...readConfig(ctx.home), p2p_chat_id: p2p }));
   }
   if (flags.backstage) await ensureBackstage(ctx, lark);
-  return { ...output(result), checks: await selfCheck(ctx, lark, readConfig(ctx.home)) };
+  return { ...output(result), ...await selfCheck(ctx, lark, readConfig(ctx.home)) };
 }
 
-const output = ({ url, action, added, conflicts }) => ({ url, action, added, conflicts });
+const output = ({ url, action, added, conflicts, groups, deleted, viewErrors = [] }) => ({
+  url, action, added, conflicts, ...(groups && { groups, deleted }), ...(viewErrors.length && { view_errors: viewErrors }),
+});

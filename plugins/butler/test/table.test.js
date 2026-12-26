@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { CONFIRM_MS, createTables, normalizeRow } from '../lib/table.js';
+import { ButlerError } from '../lib/errors.js';
 import { createLark } from '../lib/lark.js';
 import { loadTemplate } from '../lib/config.js';
 import { parseTime } from '../lib/time.js';
@@ -13,7 +14,7 @@ const setup = (route, withWriteLock = direct) => {
   const lark = fakeLark(route);
   const clock = virtualClock();
   return {
-    lark, clock, tables: createTables(lark.bot, sampleConfig(), template, withWriteLock, clock),
+    lark, clock, tables: createTables(lark.bot, sampleConfig(), template, withWriteLock, { clock }),
     writes: () => lark.calls.map((c) => c.args).filter((a) => a[1] !== '+record-list'),
     reads: () => lark.calls.filter((c) => c.args[1] === '+record-list').length,
   };
@@ -80,26 +81,27 @@ test('读：按类型还原，空单元格是 null，没返回的列也补上，
   assert.equal(a.record_id, 'r1');
   assert.deepEqual([a.id, a.status, a.link, a.due, a.dispatch_count, a.decision], ['B-1', '进行中', 'https://a/b?x=1', parseTime('2026-12-24 10:09'), 0, null]);
   assert.deepEqual([b.id, b.status, b.link, b.due, b.dispatch_count], [null, null, null, null, null]);
-  assert.deepEqual(Object.keys(a), ['record_id', ...Object.keys(template.tables.todos.fields)]);
+  assert.deepEqual(Object.keys(a), ['record_id', ...Object.entries(template.tables.todos.fields).flatMap(([k, d]) => (d.label ? [k, d.label] : [k]))]);
   assert.deepEqual(lark.calls.map((c) => [c.as, flag(c.args, '--offset')]), [['bot', '0'], ['bot', '1']]);
 });
 
 test('筛选和排序转成服务端条件', async () => {
   const { lark, tables } = setup(() => page([]));
-  await tables.todos.list([['status', 'in', ['待派发', '进行中']], ['chat_id', '==', 'oc_1'], ['due', '<', parseTime('2026-12-24 10:09')], ['mine_id', 'empty']],
+  await tables.todos.list([['status', 'in', ['待派发', '进行中']], ['chat_id', '==', 'oc_1'], ['due', 'since_day', parseTime('2026-12-24 00:30')], ['mine_id', 'empty']],
     { sort: [['dispatched_at', 'desc']], limit: 5 });
   await tables.todos.list({ logic: 'or', conditions: [['message_ids', 'contains', 'om_1'], ['status', '!=', '已完成']] });
   const [first, second] = lark.calls.map((c) => c.args);
   assert.deepEqual(JSON.parse(flag(first, '--filter-json')), { logic: 'and', conditions: [
     ['fld_todos_status', 'intersects', ['待派发', '进行中']],
     ['fld_todos_chat_id', '==', 'oc_1'],
-    ['fld_todos_due', '<', 'ExactDate(2026-12-24 10:09:00.000)'],
+    ['fld_todos_due', '>', 'ExactDate(2026-12-24)'],
     ['fld_todos_mine_id', 'empty'],
   ] });
   assert.deepEqual(JSON.parse(flag(first, '--sort-json')), [{ field: 'fld_todos_dispatched_at', desc: true }]);
   assert.equal(flag(first, '--limit'), '5');
   assert.deepEqual(JSON.parse(flag(second, '--filter-json')).conditions, [['fld_todos_message_ids', 'intersects', 'om_1'], ['fld_todos_status', 'disjoint', ['已完成']]]);
   await assert.rejects(tables.todos.list([['due', '==', 1]]), { code: 'internal' });
+  await assert.rejects(tables.todos.list([['due', '>', 1]]), { code: 'internal' });
 });
 
 test('写：单选包成数组，undefined 跳过，null 和空串清空，不合法的值不写', async () => {
@@ -124,7 +126,7 @@ test('批量写按 200 条和长度分批，全程只加一次锁', async () => 
   const locked = createTables(lark.bot, sampleConfig(), template, (fn) => {
     locks++;
     return fn();
-  }, virtualClock());
+  }, { clock: virtualClock() });
   assert.equal((await locked.runs.createMany(Array.from({ length: 401 }, () => ({ run_id: 'x' })))).length, 401);
   assert.deepEqual(writes().map((a) => JSON.parse(flag(a, '--json')).create_records.length), [200, 200, 1]);
   assert.equal(locks, 1);
@@ -156,7 +158,7 @@ test('写入延迟可见：新增、更新、批量写都等到能读到新值�
   assert.ok(patch.ms >= 2000 && patch.reads <= 5, `${patch.reads}`);
   assert.equal((await s.tables.chats.list([['unread', '==', true]])).length, 30);
   // 记录 ID 不是本进程读到的，也能确认
-  const other = createTables(s.lark.bot, sampleConfig(), template, direct, s.clock);
+  const other = createTables(s.lark.bot, sampleConfig(), template, direct, { clock: s.clock });
   assert.equal((await withStderr(() => other.todos.update(id, { status: '等别人' }))).text, '');
   assert.equal((await s.tables.todos.list([['id', '==', 'B-1']]))[0].status, '等别人');
 });
@@ -199,7 +201,7 @@ test('批量写中途失败：先等已写入的那几批可见，再报错', as
   const s = lagging(2000);
   let batches = 0;
   const lark = fakeLark((args) => (args[1] === '+record-batch-create' && ++batches === 2 ? new Error('断网') : s.base.route(args)));
-  const { runs } = createTables(lark.bot, sampleConfig(), template, direct, s.clock);
+  const { runs } = createTables(lark.bot, sampleConfig(), template, direct, { clock: s.clock });
   const start = s.clock.now();
   await assert.rejects(runs.createMany(Array.from({ length: 201 }, (_, i) => ({ run_id: `r${i}` }))), /断网/);
   assert.ok(s.clock.now() - start >= 2000);
@@ -214,7 +216,7 @@ test('超长内容改用 /tmp 下的 0600 临时文件传，内容完整，用�
     if (json?.startsWith('@')) files.push({ path: json.slice(1), mode: statSync(json.slice(1)).mode & 0o777, bytes: readFileSync(json.slice(1)).length });
     return s.base.route(args);
   });
-  const { todos } = createTables(lark.bot, sampleConfig(), template, direct, virtualClock());
+  const { todos } = createTables(lark.bot, sampleConfig(), template, direct, { clock: virtualClock() });
   const id = await todos.create({ id: 'B-1', progress: long });
   await todos.update(id, { detail: long });
   await todos.updateMany([{ record_id: id, evidence: long }]);
@@ -226,7 +228,7 @@ test('超长内容改用 /tmp 下的 0600 临时文件传，内容完整，用�
     assert.ok(f.path.startsWith('/tmp/') && f.mode === 0o600 && f.bytes > 128 * 1024 && !existsSync(f.path));
   }
   // 真实起进程：命令行放得下，不报 E2BIG
-  const real = createTables(createLark({ appId: 'cli_x', bin: '/bin/echo' }).bot, sampleConfig(), template, direct, virtualClock());
+  const real = createTables(createLark({ appId: 'cli_x', bin: '/bin/echo' }).bot, sampleConfig(), template, direct, { clock: virtualClock() });
   await assert.rejects(real.todos.update('r', { progress: long }), (e) => !/E2BIG/.test(e.message) && /@\/tmp\//.test(e.message));
 });
 
@@ -238,5 +240,56 @@ test('内存版仓库和真实仓库用同一套校验', async () => {
   await tables.todos.update(row.record_id, { status: '等别人' });
   assert.equal(tables.todos.rows[0].status, '等别人');
   await assert.rejects(tables.todos.create({ status: '乱写' }), { code: 'invalid_args' });
-  assert.deepEqual(normalizeRow(template.tables.chats, { ignored: null, chat_name: '' }), { ignored: false, chat_name: null });
+  assert.deepEqual(normalizeRow(template.tables.chats, { ignored: null, summary: '' }), { ignored: false, summary: null });
+});
+
+test('群组列：由群 ID 自动带出，旧行更新时补上；不能直接写；表格里没有这一列时跳过', async () => {
+  const s = lagging(0);
+  const id = await s.tables.chats.create({ chat_id: 'oc_a', summary: 'A' });
+  assert.deepEqual(Object.values(JSON.parse(flag(s.writes()[1], '--json')).update_records)[0], { fld_chats_chat_group: [{ id: 'oc_a' }] });
+  const { records } = s.base.state.tables.find((t) => t.id === 'tbl_chats');
+  s.base.state.names.oc_a = '支付重构';
+  const [row] = await s.tables.chats.list();
+  assert.deepEqual([row.chat_group, row.chat_name], ['oc_a', '支付重构']);
+  await s.tables.chats.update(id, { summary: 'B' });
+  assert.deepEqual(JSON.parse(flag(s.writes()[2], '--json')), { fld_chats_summary: 'B' });
+  assert.equal(s.writes().length, 3);
+  delete records[0].cells.fld_chats_chat_group;
+  await s.tables.chats.list();
+  await s.tables.chats.updateMany([{ record_id: id, summary: 'C' }]);
+  assert.deepEqual(records[0].cells.fld_chats_chat_group, [{ id: 'oc_a' }]);
+  for (const readOnly of ['chat_group', 'chat_name']) {
+    await assert.rejects(s.tables.chats.update(id, { [readOnly]: 'oc_b' }), { code: 'internal' });
+  }
+
+  const config = sampleConfig();
+  delete config.tables.chats.fields.chat_group;
+  const old = createTables(s.lark.bot, config, template, direct, { clock: s.clock });
+  await old.chats.create({ chat_id: 'oc_old' });
+  assert.deepEqual(JSON.parse(flag(s.writes().at(-1), '--json')), { fld_chats_chat_id: 'oc_old' });
+  assert.equal((await old.chats.listIn('chat_id', ['oc_old']))[0].chat_group, null);
+});
+
+test('群组列以我的身份单独写；写不进去不影响其余内容、不重复，一个群不行不连累其他群，原因能看到', async () => {
+  const errors = [];
+  const s = lagging(0);
+  const isGroup = (args) => (flag(args, '--json') ?? '').includes('fld_chats_chat_group');
+  const lark = fakeLark((args, as) => {
+    if (isGroup(args)) {
+      assert.equal(as, 'user');
+      if (flag(args, '--json').includes('oc_bad')) return new ButlerError('lark_error', 'not_found', { type: 'api', subtype: 'unknown', code: 800030410 });
+    } else assert.equal(as, 'bot');
+    return s.base.route(args);
+  });
+  const { chats } = createTables(lark.bot, sampleConfig(), template, direct, { clock: s.clock, groupRun: lark.user, onGroupError: (m) => errors.push(m) });
+  const { text } = await withStderr(async () => {
+    const id = await chats.create({ chat_id: 'oc_bad' });
+    await chats.update(id, { summary: '摘要' });
+    await chats.createMany([{ chat_id: 'oc_1' }, { chat_id: 'oc_bad' }, { chat_id: 'oc_2' }]);
+  });
+  const rows = await chats.list();
+  assert.deepEqual(rows.map((r) => [r.chat_id, r.chat_group, r.summary]), [['oc_bad', null, '摘要'], ['oc_1', 'oc_1', null], ['oc_bad', null, null], ['oc_2', 'oc_2', null]]);
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /群档案.*群组列没写进去.*not_found/);
+  assert.match(text, /其余内容已写入/);
 });

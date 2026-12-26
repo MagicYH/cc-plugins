@@ -46,12 +46,57 @@ export async function chatState(run, chatId) {
 
 /**
  * 列出当前身份所在的全部群（不含单聊）。没有列全时抛错，不返回残缺的名单。
- * @param {'active_time'|'create_time'} [sort] active_time 是活跃的在前，但翻页期间有群变活跃会漏群；要名单完整时用 create_time
+ * 按创建时间排：按活跃时间翻页时有群变活跃会漏群。我所在的群可能有几千个，那种情况用 activeChats。
  */
-export async function listChats(run, sort = 'active_time') {
-  const data = await run(['im', '+chat-list', '--sort', sort, '--page-size', '100', '--page-all', '--page-limit', '1000']);
+export async function listChats(run) {
+  const data = await run(['im', '+chat-list', '--sort', 'create_time', '--page-size', '100', '--page-all', '--page-limit', '1000']);
   if (data?.has_more) throw new ButlerError(ErrorCode.LARK_ERROR, '群列表没有列全');
   return data?.chats ?? [];
+}
+
+/**
+ * 我所在的群，按活跃时间倒序，一页最多 100 个。
+ * @returns {Promise<{chats: object[], next: string|null}>} next 是下一页的翻页标记，没有下一页时为 null
+ */
+export async function activeChats(run, pageToken) {
+  const data = await run(['im', '+chat-list', '--sort', 'active_time', '--page-size', '100', ...(pageToken ? ['--page-token', pageToken] : [])]);
+  if (data?.has_more && !data.page_token) throw new ButlerError(ErrorCode.LARK_ERROR, '群列表没有列全：还有下一页，但没有翻页标记');
+  return { chats: data?.chats ?? [], next: data?.has_more ? data.page_token : null };
+}
+
+/** 同时查几个群名。 */
+const NAME_CONCURRENCY = 5;
+const MUTE_BATCH = 100;
+/** 飞书错误码：查免打扰时批里有无效的群 ID，整批被拒。报错里列出 `Invalid ids: [oc_x oc_y]`。 */
+const INVALID_IDS = 99992356;
+
+/**
+ * 查我对哪些群设了免打扰。接口取自 lark-cli 1.0.101 源码 shortcuts/im/mute_filter.go，每次最多 100 个群。
+ * 不用 `+chat-list --exclude-muted`：它把查不到状态的群也当成没有免打扰。
+ * 查询失败时抛错，调用方不能当成没有免打扰。
+ * @returns {Promise<Map<string, boolean>>} 群 ID → 是否免打扰；查不到状态的群（ID 无效、我已不在里面等）不在其中
+ */
+export async function muteStates(run, chatIds) {
+  const muted = new Map();
+  /** 去掉报错里点名的无效 ID 再查，一个无效的群不该让整批都查不到。 */
+  async function query(ids) {
+    if (!ids.length) return null;
+    try {
+      return await run(['api', 'POST', '/open-apis/im/v1/chat_user_setting/batch_get_mute_status', '--data', JSON.stringify({ chat_ids: ids })]);
+    } catch (e) {
+      const invalid = e.lark?.code === INVALID_IDS ? /Invalid ids: \[([^\]]*)\]/.exec(e.lark.message)?.[1].split(/[\s,]+/) ?? [] : [];
+      const valid = ids.filter((id) => !invalid.includes(id));
+      if (valid.length === ids.length) throw e;
+      return query(valid);
+    }
+  }
+  for (let i = 0; i < chatIds.length; i += MUTE_BATCH) {
+    const data = await query(chatIds.slice(i, i + MUTE_BATCH));
+    for (const item of data?.items ?? []) {
+      if (typeof item.is_muted === 'boolean') muted.set(item.chat_id, item.is_muted);
+    }
+  }
+  return muted;
 }
 
 /**
@@ -65,4 +110,20 @@ export async function chatPrivacy(run, chatId, { openId, appId }) {
   const ownerIn = users.some((u) => u.member_id === openId);
   const others = users.some((u) => u.member_id !== openId) || bots.some((b) => b.app_id !== appId) || Boolean(data?.truncations?.length);
   return { private: ownerIn && !others, owner_in: ownerIn };
+}
+
+/**
+ * 按群 ID 查群名，给表格里群组列为空的行用。同一次命令里每个群只查一次；查不到时用群 ID 代替，不抛错。
+ * 当前会话就在这个群里时用管家身份：办事群的回合可能拿不到我的授权。
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function chatNames(ctx, chatIds) {
+  const missing = [...new Set(chatIds)].filter((id) => !ctx.nameCache.has(id));
+  for (let i = 0; i < missing.length; i += NAME_CONCURRENCY) {
+    await Promise.all(missing.slice(i, i + NAME_CONCURRENCY).map(async (id) => {
+      const info = await chatInfo(ctx.chatId === id ? ctx.lark.bot : ctx.lark.user, id).catch(() => null);
+      ctx.nameCache.set(id, info?.name || id);
+    }));
+  }
+  return ctx.nameCache;
 }

@@ -4,6 +4,7 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
+import { chatNames } from './chat.js';
 import { lacksDecision } from './mine.js';
 import { DIRECT, ENDED, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
 
@@ -33,17 +34,19 @@ function parseErrors(text) {
 
 /** 近 24 小时的运行日志里记下的错误，day 是那一轮的日期。带上前一天，否则最后一次巡检之后才记下的会漏报。 */
 async function loggedErrors(ctx, now) {
-  const runs = await ctx.tables.runs.list(
-    [['started_at', '>', now - DAY], ['errors', 'non_empty']],
+  const runs = (await ctx.tables.runs.list(
+    [['started_at', 'since_day', now - DAY], ['errors', 'non_empty']],
     { sort: [['started_at', 'asc']] },
-  );
+  )).filter((row) => row.started_at > now - DAY);
   const errors = runs.flatMap((row) => parseErrors(row.errors).map((e) => ({ ...e, day: formatDay(row.started_at) })));
   const chatIds = [...new Set(errors.map((e) => e.chat_id).filter(Boolean))];
   const chats = chatIds.length
-    ? await ctx.tables.chats.list({ logic: 'or', conditions: chatIds.map((id) => ['chat_id', '==', id]) })
+    ? await ctx.tables.chats.listIn('chat_id', chatIds)
     : [];
+  const names = new Map(chats.filter((c) => c.chat_name).map((c) => [c.chat_id, c.chat_name]));
+  const looked = await chatNames(ctx, chats.filter((c) => !c.chat_name).map((c) => c.chat_id));
   return errors.map(({ code, chat_id: chatId, message, day }) => {
-    const name = chats.find((c) => c.chat_id === chatId)?.chat_name;
+    const name = names.get(chatId) ?? looked.get(chatId);
     return { day, key: chatId ? `${chatId}:${code}` : code, message: name && !message.includes(name) ? `「${name}」：${message}` : message };
   });
 }
@@ -69,7 +72,7 @@ async function scanErrors(ctx, now) {
 /** 编号 → 管家待办。 */
 async function todosById(ctx, ids) {
   const unique = [...new Set(ids.filter(Boolean))];
-  const rows = unique.length ? await ctx.tables.todos.list({ logic: 'or', conditions: unique.map((id) => ['id', '==', id]) }) : [];
+  const rows = unique.length ? await ctx.tables.todos.listIn('id', unique) : [];
   return new Map(rows.map((row) => [row.id, row]));
 }
 

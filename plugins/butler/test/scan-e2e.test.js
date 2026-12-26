@@ -102,8 +102,8 @@ test('一轮扫描全程；读失败、提交前中断、提交写表失败、�
   assert.equal(read.length, 261);
   assert.equal(new Set(read).size, 261);
 
-  // 没有新消息了；一个群始终只有一行
+  // 没有新消息了；有过新消息的群始终只有一行
   assert.deepEqual(w.run('scan').data.chats, []);
-  assert.equal(w.state().tables.tbl_chats.length, 2);
+  assert.equal(w.state().tables.tbl_chats.length, 1);
   assert.ok(w.state().calls.every((c) => c.includes('--profile cli_butler')));
 });

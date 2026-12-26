@@ -10,9 +10,6 @@ export const formatTime = (ms) => beijingIso(ms).slice(0, 16).replace('T', ' ');
 /** 毫秒 → 北京时间 `YYYY-MM-DD`。 */
 export const formatDay = (ms) => beijingIso(ms).slice(0, 10);
 
-/** 毫秒 → 北京时间 `YYYY-MM-DD HH:mm:ss.SSS`，用于表格筛选。 */
-export const formatExact = (ms) => beijingIso(ms).slice(0, 23).replace('T', ' ');
-
 /**
  * 解析时间文本：带时区的按时区，不带的按北京时间；只有日期时取当天 0 点。
  * @returns {number|null} 毫秒；不是合法时间时返回 null

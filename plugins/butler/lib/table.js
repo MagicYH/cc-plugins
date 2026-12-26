@@ -17,10 +17,16 @@
 // JSON 超过 INLINE_BYTES 时写进临时文件用 `--json @文件` 传。lark-cli 只允许当前目录、/tmp、~/files 下的文件，
 // 所以固定用 /tmp，不用系统临时目录（macOS 上不是 /tmp）。
 
+// 群组字段（type 为 group_chat）只给人点击跳转用：值由同一行的群 ID 列（模板里的 mirror）自动带出，调用方不能直接写。
+// 写入格式 [{"id": "oc_x"}]，读回 [{id, name}]；模板里写了 label 的，群名以这个英文名放进读到的行里，只读，没有群组值时为 null。
+// 写入身份必须能访问那个群，否则整个请求被拒（800030410 not_found），
+// 而管家多半不在源群里，所以其余内容写完后，再以我的身份单独补这一列；补不上不影响其余内容。
+// 表格里还没有这一列时跳过。
+
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ButlerError, ErrorCode } from './errors.js';
-import { formatExact, parseTime } from './time.js';
+import { formatDay, parseTime } from './time.js';
 
 const PAGE_LIMIT = 200;
 const BATCH_LIMIT = 200;
@@ -31,8 +37,14 @@ const INLINE_BYTES = 110_000;
 /** 写入后最多等多久看到新值，以及轮询间隔（逐次加长，之后保持最后一个）。 */
 export const CONFIRM_MS = 10_000;
 const CONFIRM_DELAYS_MS = [200, 400, 800, 1000];
-/** 确认时按主键筛选的上限，超过就读全表。 */
-const CONFIRM_FILTER_LIMIT = 50;
+/** 一次筛选最多带多少个条件，超过就分批。 */
+const FILTER_LIMIT = 50;
+/** 单独补群组值时，连续这么多行被拒绝就不再试。 */
+const GROUP_GIVE_UP = 3;
+/** 飞书错误码：群组值里的群不存在，或写入的人访问不到。 */
+const GROUP_NOT_FOUND = 800030410;
+/** 整表补群组值时，被拒绝的行超过这么多就停下：每找出一行要多调用十来次。 */
+const MAX_REJECTED = 20;
 
 /** @typedef {{now: () => number, sleep: (ms: number) => Promise<void>}} Clock */
 /** @type {Clock} */
@@ -60,6 +72,8 @@ function readDate(v) {
   return /^\d+$/.test(v) ? Number(v) : parseTime(v);
 }
 
+const firstGroup = (v) => [v ?? []].flat()[0];
+
 /** 平台单元格 → 普通值。空单元格是 null；复选框没有空状态，没勾就是 false。 */
 export function readCell(def, v) {
   const kind = kindOf(def);
@@ -70,6 +84,7 @@ export function readCell(def, v) {
     case 'datetime': return readDate(v);
     case 'select': return Array.isArray(v) ? v[0] : v;
     case 'url': return readUrl(v) || null;
+    case 'group_chat': return firstGroup(v)?.id ?? null;
     default: return readText(v) || null;
   }
 }
@@ -108,21 +123,45 @@ export function normalizeRow(tableDef, values) {
   for (const [key, value] of Object.entries(values)) {
     if (value === undefined) continue;
     const def = tableDef.fields[key];
-    if (!def) throw new ButlerError(ErrorCode.INTERNAL, `「${tableDef.name}」没有字段 ${key}`);
+    if (!def || def.mirror) throw new ButlerError(ErrorCode.INTERNAL, `「${tableDef.name}」没有可写的字段 ${key}`);
     out[key] = checkValue(tableDef.name, def, value);
   }
   return out;
 }
 
-const writeCell = (def, v) => (def.type === 'select' && v !== null ? [v] : v);
+/**
+ * 写这一行时要带上的群组值：群 ID 这次有改动，或者原来的行还没有群组值。
+ * @param {object} [before] 写入前的行，新建时没有
+ * @returns {Record<string, string|null>} 群组列的英文名 → 群 ID
+ */
+export function mirrorGroups(tableDef, values, before) {
+  const out = {};
+  for (const [key, { mirror }] of Object.entries(tableDef.fields)) {
+    if (!mirror) continue;
+    if (values[mirror] !== undefined) out[key] = values[mirror];
+    else if (before?.[mirror] && !before[key]) out[key] = before[mirror];
+  }
+  return out;
+}
 
-/** 每种字段类型支持的筛选操作。 */
+function writeCell(def, v) {
+  if (v === null) return null;
+  if (def.type === 'group_chat') return [{ id: v }];
+  return def.type === 'select' ? [v] : v;
+}
+
+/**
+ * 每种字段类型支持的筛选操作。
+ * 时间列只能按天筛：服务端会丢掉 ExactDate 里的时分秒，`>` 返回那天 0 点起的全部记录（lark-cli 的说明与此不符，
+ * 以真实表格实测为准）。since_day 返回给定时刻所在北京日期 0 点之后的行，要更精确由调用方再比。
+ */
 const OPERATORS = {
   text: ['==', '!=', 'contains', 'empty', 'non_empty'],
   select: ['==', '!=', 'in', 'not_in', 'empty', 'non_empty'],
   number: ['==', '!=', '>', '>=', '<', '<=', 'empty', 'non_empty'],
   checkbox: ['=='],
-  datetime: ['>', '<', 'empty', 'non_empty'],
+  group_chat: [],
+  datetime: ['since_day', 'empty', 'non_empty'],
 };
 
 /**
@@ -154,7 +193,7 @@ function toFilter(tableDef, fieldIds, where) {
       if (type === 'select') {
         return [id, op === '==' || op === 'in' ? 'intersects' : 'disjoint', Array.isArray(value) ? value : [value]];
       }
-      if (type === 'datetime') return [id, op, `ExactDate(${formatExact(value)})`];
+      if (type === 'datetime') return [id, '>', `ExactDate(${formatDay(value)})`];
       return [id, op === 'contains' ? 'intersects' : op, value];
     }),
   };
@@ -212,7 +251,7 @@ function batches(items) {
 }
 
 /**
- * 一行：{record_id, ...模板里的全部英文名}，空单元格为 null。
+ * 一行：{record_id, ...模板里的全部英文名, ...群名（模板里的 label）}，空单元格为 null。
  * @typedef {{record_id: string} & Record<string, any>} Row
  */
 
@@ -222,28 +261,70 @@ function batches(items) {
  * @param {import('./config.js').TableConfig} table
  * @param {{name: string, fields: object}} tableDef 模板里的表定义
  * @param {(fn: () => any) => Promise<any>} withWriteLock
- * @param {Clock} [clock] 写入后等待可见用的时钟，测试可替换
+ * @param {{clock?: Clock, groupRun?: import('./lark.js').LarkRunner, onGroupError?: (message: string) => void}} [options]
+ *   clock 是写入后等待可见用的时钟，测试可替换；groupRun 用来写群组列，要传我的身份；onGroupError 在群组列写不进去时调用
  */
-export function createTable(run, baseToken, table, tableDef, withWriteLock, clock = REAL_CLOCK) {
+export function createTable(run, baseToken, table, tableDef, withWriteLock, { clock = REAL_CLOCK, groupRun = run, onGroupError = () => {} } = {}) {
   const base = ['--base-token', baseToken, '--table-id', table.table_id];
   const keys = Object.keys(tableDef.fields);
   const primary = keys[0];
   /** 本进程最近读到的行：更新只给记录 ID，靠它知道主键和写入前的旧值。 */
   const seen = new Map();
 
+  const writeGroups = (part) => runJson(
+    ['base', '+record-batch-update', ...base],
+    { update_records: Object.fromEntries(part.map(({ id, cells }) => [id, cells])) },
+    groupRun,
+  );
+
   const toCells = (values) => Object.fromEntries(
     Object.entries(values).map(([key, v]) => [table.fields[key], writeCell(tableDef.fields[key], v)]),
   );
 
+  /** 这次写入要带的群组单元格；表格里没有这一列就不带。 */
+  const groupCells = (values, recordId) => toCells(Object.fromEntries(
+    Object.entries(mirrorGroups(tableDef, values, seen.get(recordId))).filter(([key]) => table.fields[key]),
+  ));
+
+  /**
+   * 补写群组列。从不抛错：其余内容已经写入。没补上的行，下次更新时会再补。
+   * @param {{id: string, cells: object}[]} items
+   */
+  async function fillGroups(items) {
+    let last = null;
+    for (const part of batches(items.filter(({ cells }) => Object.keys(cells).length))) {
+      try {
+        await writeGroups(part);
+      } catch (e) {
+        last = e;
+        // 一个群不行，不该连累其他群
+        let misses = 0;
+        for (const item of part.length > 1 ? part : []) {
+          try {
+            await writeGroups([item]);
+            misses = 0;
+          } catch (err) {
+            last = err;
+            if (++misses >= GROUP_GIVE_UP) break;
+          }
+        }
+      }
+    }
+    if (!last) return;
+    const message = `「${tableDef.name}」有群组列没写进去，其余内容已写入：${last.message.slice(0, 300)}`;
+    process.stderr.write(`butler: ${message}\n`);
+    onGroupError(message);
+  }
+
   /** 带 JSON 的写命令；太长时用临时文件传，用完删除。 */
-  async function runJson(args, value) {
+  async function runJson(args, value, runner = run) {
     const json = JSON.stringify(value);
-    if (Buffer.byteLength(json) <= INLINE_BYTES) return run([...args, '--json', json]);
+    if (Buffer.byteLength(json) <= INLINE_BYTES) return runner([...args, '--json', json]);
     const dir = mkdtempSync('/tmp/butler-');
     try {
       const path = join(dir, 'body.json');
       writeFileSync(path, json, { mode: 0o600 });
-      return await run([...args, '--json', `@${path}`]);
+      return await runner([...args, '--json', `@${path}`]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -253,7 +334,10 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
     const row = { record_id: recordId };
     for (const key of keys) {
       const at = fieldIds.indexOf(table.fields[key]);
-      row[key] = readCell(tableDef.fields[key], at === -1 ? null : cells[at]);
+      const def = tableDef.fields[key];
+      const cell = at === -1 ? null : cells[at];
+      row[key] = readCell(def, cell);
+      if (def.label) row[def.label] = firstGroup(cell)?.name || null;
     }
     return row;
   }
@@ -274,8 +358,17 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
     return rows;
   }
 
+  async function listIn(key, values) {
+    const wanted = [...new Set(values)];
+    const rows = [];
+    for (let i = 0; i < wanted.length; i += FILTER_LIMIT) {
+      rows.push(...await list({ logic: 'or', conditions: wanted.slice(i, i + FILTER_LIMIT).map((v) => [key, '==', v]) }));
+    }
+    return rows;
+  }
+
   /**
-   * 等刚写入的行都能读到新值，一次查询覆盖整批。从不抛错：写入已经成功。
+   * 等刚写入的行都能读到新值，按主键查，不读全表。从不抛错：写入已经成功。
    * @param {{id: string, values: object, created?: boolean}[]} written 新建的行只要读得到就算（整行一次写入）
    */
   async function confirm(written) {
@@ -286,9 +379,8 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
     const start = clock.now();
     for (let i = 0; ; i++) {
       const names = pending.map(({ id, values }) => values[primary] ?? before.get(id)?.[primary]);
-      const filtered = names.length <= CONFIRM_FILTER_LIMIT && names.every(Boolean);
       try {
-        const rows = new Map((await list(filtered ? { logic: 'or', conditions: [...new Set(names)].map((name) => [primary, '==', name]) } : undefined))
+        const rows = new Map((await (names.every(Boolean) ? listIn(primary, names) : list()))
           .map((row) => [row.record_id, row]));
         pending = pending.filter(({ id, values, created }) => {
           const row = rows.get(id);
@@ -313,6 +405,9 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
      */
     list,
 
+    /** 读某一列等于给定值之一的行，值多时分批查。 @type {(key: string, values: string[]) => Promise<Row[]>} */
+    listIn,
+
     /** @returns {Promise<string>} 新记录 ID */
     async create(values) {
       const row = normalizeRow(tableDef, values);
@@ -320,6 +415,7 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
         const data = await runJson(['base', '+record-upsert', ...base], toCells(row));
         const id = data?.record?.record_id_list?.[0];
         if (!id) throw new ButlerError(ErrorCode.LARK_ERROR, `写入「${tableDef.name}」后没有返回记录 ID：${JSON.stringify(data)}`);
+        await fillGroups([{ id, cells: groupCells(row) }]);
         await confirm([{ id, values: row, created: true }]);
         return id;
       });
@@ -337,6 +433,7 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
           }
         } finally {
           // 中途失败时，前面几批也已写入，同样要等可见再放锁
+          await fillGroups(ids.map((id, i) => ({ id, cells: groupCells(rows[i]) })));
           await confirm(ids.map((id, i) => ({ id, values: rows[i], created: true })));
         }
         return ids;
@@ -349,6 +446,7 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
       if (!Object.keys(row).length) return;
       await withWriteLock(async () => {
         await runJson(['base', '+record-upsert', ...base, '--record-id', recordId], toCells(row));
+        await fillGroups([{ id: recordId, cells: groupCells(row, recordId) }]);
         await confirm([{ id: recordId, values: row }]);
       });
     },
@@ -365,8 +463,50 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
             written.push(...part);
           }
         } finally {
+          await fillGroups(written.map(({ id, values }) => ({ id, cells: groupCells(values, id) })));
           await confirm(written);
         }
+      });
+    },
+
+    /**
+     * 给全表还没有群组值的行补上。写不了的群跳过并计数；被拒的批次对半拆开找出是哪几行。
+     * 网络、授权等其他错误直接抛出，已经补上的不会丢，重跑会接着补。
+     * @param {(chatIds: string[]) => Promise<Set<string>>} accessible 这些群里我还能访问的
+     * @returns {Promise<{filled: number, unfilled: number}>} 按单元格计
+     */
+    async fillMissingGroups(accessible) {
+      if (!Object.values(tableDef.fields).some((def) => def.mirror)) return { filled: 0, unfilled: 0 };
+      return withWriteLock(async () => {
+        const rows = await list();
+        const count = { filled: 0, unfilled: 0 };
+        let rejected = 0;
+        const write = async (part) => {
+          try {
+            await writeGroups(part);
+            count.filled += part.length;
+          } catch (e) {
+            if (e.lark?.code !== GROUP_NOT_FOUND) throw e;
+            if (part.length > 1) {
+              const half = part.length >> 1;
+              await write(part.slice(0, half));
+              await write(part.slice(half));
+              return;
+            }
+            count.unfilled++;
+            if (++rejected > MAX_REJECTED) throw new ButlerError(ErrorCode.LARK_ERROR, `「${tableDef.name}」有太多行的群组列被飞书拒绝，已停止：${e.message}`);
+          }
+        };
+        for (const [key, { mirror }] of Object.entries(tableDef.fields)) {
+          if (!mirror || !table.fields[key]) continue;
+          const missing = rows.filter((row) => row[mirror] && !row[key]);
+          if (!missing.length) continue;
+          const ok = await accessible([...new Set(missing.map((row) => row[mirror]))]);
+          const items = missing.filter((row) => ok.has(row[mirror])).map((row) => ({ id: row.record_id, cells: toCells({ [key]: row[mirror] }) }));
+          count.unfilled += missing.length - items.length;
+          for (const part of batches(items)) await write(part);
+        }
+        return count;
       });
     },
 
@@ -380,8 +520,8 @@ export function createTable(run, baseToken, table, tableDef, withWriteLock, cloc
  * 表格仓库：{chats, shadows, todos, mine, runs}，每项接口见 createTable。
  * @param {import('./lark.js').LarkRunner} run 业务命令传 Bot 身份的 runner
  */
-export function createTables(run, config, template, withWriteLock, clock) {
+export function createTables(run, config, template, withWriteLock, options) {
   return Object.fromEntries(Object.entries(template.tables).map(
-    ([key, def]) => [key, createTable(run, config.base_token, config.tables[key], def, withWriteLock, clock)],
+    ([key, def]) => [key, createTable(run, config.base_token, config.tables[key], def, withWriteLock, options)],
   ));
 }

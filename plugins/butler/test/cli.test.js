@@ -64,12 +64,12 @@ test('未知命令和坏 JSON 配置都给出错误信封', async () => {
 test('state.json：读不出来当空的，更新是加锁读改写', async () => {
   const env = tempEnv();
   const { state, home } = buildContext('report', env, { lark: fakeLark() });
-  assert.deepEqual(state.read(), { asked: {}, error_reported: {} });
+  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null });
   await Promise.all([state.update((s) => { s.asked['B-1'] = '2026-12-24'; }), state.update((s) => { s.error_reported.auth_required = '2026-12-24'; })]);
-  assert.deepEqual(state.read(), { asked: { 'B-1': '2026-12-24' }, error_reported: { auth_required: '2026-12-24' } });
+  assert.deepEqual(state.read(), { asked: { 'B-1': '2026-12-24' }, error_reported: { auth_required: '2026-12-24' }, last_scan_at: null });
   assert.equal(statSync(join(home, 'state.json')).mode & 0o777, 0o600);
   writeFileSync(join(home, 'state.json'), '坏的');
-  assert.deepEqual(state.read(), { asked: {}, error_reported: {} });
+  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null });
 });
 
 test('chat set：已有行只改「忽略」，没有行时新建，恢复没记录的群不建行', async () => {
@@ -84,7 +84,7 @@ test('chat set：已有行只改「忽略」，没有行时新建，恢复没记
   await set('oc_2', 'false');
   assert.equal(tables.chats.rows.length, 1);
   await set('oc_2', 'true');
-  assert.deepEqual([tables.chats.rows[1].chat_name, tables.chats.rows[1].ignored], ['闲聊群', true]);
+  assert.deepEqual([tables.chats.rows[1].chat_group, tables.chats.rows[1].ignored], ['oc_2', true]);
   assert.equal(lark.calls[0].as, 'user');
   assert.equal((await set('oc_2', '1')).out.error.code, 'invalid_args');
   assert.equal((await set('支付群', 'true')).out.error.code, 'invalid_args');
