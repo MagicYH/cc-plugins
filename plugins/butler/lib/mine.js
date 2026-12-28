@@ -6,8 +6,8 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireChatId } from './chat.js';
 import {
-  DIRECT, RESUMED, SOURCE_FIELDS, appendLine, assertWorkChat, checkEvidence, checkFields, checkMergeChoice, checkOption, checkSource,
-  checkText, checkTransition, closeEvidence, findSimilar, getById, isEnded, loadMergeTarget, loadRelated,
+  DIRECT, RESUMED, SOURCE_FIELDS, appendLine, assertWorkChat, checkCloseEvidence, checkEvidence, checkFields, checkMergeChoice, checkOption, checkSource,
+  checkText, checkTransition, closeEvidence, closedBy, findSimilar, getById, isEnded, loadMergeTarget, loadRelated,
   mergePatch, newIds, openMineOf, parseDue, parseReviewAt, reopenTodo, requireId, resolveSource, save, view, withChatNames,
 } from './todo.js';
 
@@ -180,7 +180,11 @@ const summary = (mine, todo, reopenedFrom = null) => ({
 export async function updateMine(ctx, id, o) {
   requireId(id, 'M');
   checkUpdate(ctx, o);
-  if (o.evidence) await checkEvidence(ctx, await getById(ctx, id, 'M'), o.evidence);
+  if (o.evidence) {
+    const row = await getById(ctx, id, 'M');
+    if (o.byMe) await checkEvidence(ctx, row, o.evidence);
+    else await checkCloseEvidence(ctx, row, row.from_todo ? [await getById(ctx, row.from_todo, 'B')] : [], o.evidence);
+  }
   return ctx.withWriteLock(async () => {
     const mine = await getById(ctx, id, 'M');
     let todo = mine.from_todo ? await getById(ctx, mine.from_todo, 'B') : null;
@@ -190,6 +194,7 @@ export async function updateMine(ctx, id, o) {
     const current = todo?.mine_id === mine.id;
     const halfDone = current && (todo.status === '等我处理' || lacksDecision(mine));
     if (isEnded(mine) && !halfDone) {
+      if (closedBy(mine, o.evidence)) return summary(mine, todo);
       throw new ButlerError(ErrorCode.INVALID_TRANSITION, `${id} ${mine.status}，不能再改；要重来请用 mine reopen`);
     }
     if (o.status === '已完成') {

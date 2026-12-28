@@ -10,13 +10,15 @@
 - 给每个群维护一份滚动摘要。
 - 要你回话的，拟好回复并附原消息链接，由你自己发。
 - 单聊巡检通知：新的待办、已结束的、出错的；每天第一次巡检列出全部未处理的。
+- 自动关闭：你在群里引用原消息或在它的话题里答复了、说了「已处理」，或提出人说「解决了」「不用了」，下次扫描就关闭，并在巡检里附上依据链接。拿不准的不关；关错了回「重开 M-4T9X」，之前的消息不会再把它关掉。
 - 在单聊里派任务、给决定、关闭、取消、重开待办，忽略群。
 
 还不能做：
 
 - **不会替你办事。** 派给管家的任务只记下，不开工；影子群、派活在第二阶段。
-- 不会根据群消息自动关闭待办。你在群里回复后，要在单聊说一声「M-4T9X 已回」。
-- 看不到话题里的回复和单聊；默认不扫外部群。
+- 话题里的新事项看不到：只读未结束待办所在的话题，用来判断它是否已经结束。
+- 单聊、当面或别的群里说完的事，以及免打扰、忽略的群里的事，关不掉，要在单聊说一声「M-4T9X 已回」。
+- 看不到单聊；默认不扫外部群。
 - 不以你的身份发消息，不主动进群。
 
 ## 组成
@@ -27,7 +29,7 @@
 | `butler-setup` 技能 | 首次引导和自检，在管家单聊里用 |
 | `butler-scan` 技能 | 扫描一轮，在管家后台群里用，只写表 |
 | `butler-route` 技能 | 管家单聊里的收任务、记决定、巡检通知 |
-| `rules/` | 归属规则、处理规则、摘要提示词，几个技能共用 |
+| `rules/` | 归属规则、处理规则、关闭规则、摘要提示词，几个技能共用 |
 
 ## 安装与授权
 
@@ -63,6 +65,8 @@
 | `butler init [--app-id 应用ID] [--create] [--bind 表格链接] [--backstage]` | 建表或绑定、准备后台群；不带参数只自检。首次必须带 `--app-id` |
 | `butler init --tidy` | 删掉旧版本留下的多余列，整理默认显示的列。删列恢复不了 |
 | `butler scan` | 列出有新消息的群，跳过免打扰的 |
+| `butler threads --out 目录` | 读未结束待办的原消息所在话题的新回复，每个群写一个文件。每轮最多看 100 条来源消息，最久没看的优先 |
+| `butler threads --done 文件` | 这个文件里的回复处理完了，下次不再给 |
 | `butler messages 群ID --out 文件` | 读水位线之后的消息，一次最多约 200 条，最近 5 秒的留到下一轮。`--around 消息ID` 改为读这条前后各 20 条，不影响水位线 |
 | `butler commit 群ID --read 文件 [--summary @文件]` | 写群摘要并推进水位线；读取文件比表里旧时不写 |
 | `butler chat set 群ID --ignore true` | 忽略一个群；`false` 恢复 |
@@ -72,9 +76,9 @@
 | `butler todo update 编号 [--status] [--progress] [--review-at] [--result] [--evidence-message] [--by-me] [--reason]` | 更新状态、进展、结果 |
 | `butler mine add --json @文件` | 新增一条我的待办 |
 | `butler mine list [--open] [--chat-id 群ID]` | 列出我的待办 |
-| `butler mine update 编号 --status 状态 [--decision] [--result] [--reason] [--evidence-message] [--by-me]` | 完成或取消。`待决定` 完成时必须带 `--decision`，取消时必须带 `--reason` |
+| `butler mine update 编号 --status 状态 [--decision] [--result] [--reason] [--evidence-message] [--by-me]` | 完成或取消。`待决定` 完成时必须带 `--decision`，取消时必须带 `--reason`。带 `--evidence-message` 又不带 `--by-me` 就是自动关闭：依据要在原群里，晚于来源消息和最近一次重开（`todo update` 也一样） |
 | `butler mine reopen 编号 --reason 文本` | 重开。有关联管家待办的会生成新编号 |
-| `butler report list` | 列出还没告诉你的事 |
+| `butler report list` | 列出还没告诉你的事，自动关闭的带依据链接 |
 | `butler report done [--new] [--closed] [--ask] [--errors]` | 通知发出后标记，多个用逗号分隔 |
 | `butler log --json @文件` | 写运行日志 |
 

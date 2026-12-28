@@ -64,12 +64,12 @@ test('未知命令和坏 JSON 配置都给出错误信封', async () => {
 test('state.json：读不出来当空的，更新是加锁读改写', async () => {
   const env = tempEnv();
   const { state, home } = buildContext('report', env, { lark: fakeLark() });
-  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null });
+  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null, threads: {} });
   await Promise.all([state.update((s) => { s.asked['B-1'] = '2026-12-24'; }), state.update((s) => { s.error_reported.auth_required = '2026-12-24'; })]);
-  assert.deepEqual(state.read(), { asked: { 'B-1': '2026-12-24' }, error_reported: { auth_required: '2026-12-24' }, last_scan_at: null });
+  assert.deepEqual(state.read(), { asked: { 'B-1': '2026-12-24' }, error_reported: { auth_required: '2026-12-24' }, last_scan_at: null, threads: {} });
   assert.equal(statSync(join(home, 'state.json')).mode & 0o777, 0o600);
   writeFileSync(join(home, 'state.json'), '坏的');
-  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null });
+  assert.deepEqual(state.read(), { asked: {}, error_reported: {}, last_scan_at: null, threads: {} });
 });
 
 test('chat set：已有行只改「忽略」，没有行时新建，恢复没记录的群不建行', async () => {

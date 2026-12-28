@@ -11,7 +11,7 @@ const NOW = at('24 10:40');
 /** 正常的最近一次扫描，免得每个用例都报 scan_overdue */
 const SCAN = { run_id: 'scan-1', kind: '扫描', started_at: at('24 09:10'), finished_at: at('24 09:14') };
 
-function world(seed = {}, { state, env = tempEnv(), onWrite } = {}) {
+function world(seed = {}, { state, env = tempEnv(), onWrite, lark = fakeLark() } = {}) {
   const tables = memoryTables({ runs: [SCAN], ...seed }, { onWrite });
   const statePath = join(env.BUTLER_HOME, 'state.json');
   if (state) writeFileSync(statePath, JSON.stringify(state));
@@ -21,7 +21,7 @@ function world(seed = {}, { state, env = tempEnv(), onWrite } = {}) {
     tables,
     state: () => JSON.parse(readFileSync(statePath, 'utf8')),
     run: async (...argv) => {
-      const { out } = await runCli(['report', ...argv], env, { lark: fakeLark(), tables, now: () => w.now });
+      const { out } = await runCli(['report', ...argv], env, { lark, tables, now: () => w.now });
       return out.ok ? out.data : out.error;
     },
   };
@@ -48,7 +48,7 @@ test('new 和 closed：只列没告诉过的；M 和 B 都结束时只列 B', as
   const out = await w.run('list');
   assert.deepEqual(out.new, [{ id: 'M-2222', kind: '待回复', title: '新' }]);
   assert.deepEqual(ids(out.closed), ['B-2222', 'M-6666', 'M-7777']);
-  assert.deepEqual(out.closed[1], { id: 'M-6666', status: '已完成', title: 'B 继续', close_evidence: 'om_7' });
+  assert.deepEqual(out.closed[1], { id: 'M-6666', status: '已完成', title: 'B 继续', result: null, close_evidence: 'om_7', evidence_link: null });
   assert.deepEqual([out.ask, out.errors], [[], []]);
 
   const args = ['done', '--new', 'M-2222', '--closed', 'B-2222,M-6666,B-4444'];
@@ -189,4 +189,19 @@ test('没有配置：只报 not_initialized，当天一次；report done 不依�
   // 北京时间 25 日 00:30，UTC 还是 24 日
   w.now = at('25 00:30');
   assert.deepEqual(await keys(w), ['not_initialized']);
+});
+
+test('closed 带依据：自动关的有结果和依据链接，取不到用群链接；我说的、手工关的没有链接', async () => {
+  const ended = (id, values) => ({ id, title: id, kind: '待回复', status: '已完成', chat_id: 'oc_pay', ...values });
+  const lark = fakeLark((args) => (args[2].endsWith('/om_9')
+    ? { items: [{ message_id: 'om_9', chat_id: 'oc_pay', thread_id: 'omt_1', thread_message_position: 2 }] } : new Error('timeout')));
+  const w = world({ mine: [
+    ended('M-2222', { result: '已回复', close_evidence: 'om_9', created_at: 1 }), ended('M-3333', { close_evidence: 'om_8', created_at: 2 }),
+    ended('M-4444', { close_evidence: '我说的；om_9', created_at: 3 }), ended('M-6666', { created_at: 4 }),
+  ] }, { lark });
+  const { closed } = await w.run('list');
+  assert.deepEqual(closed[0].result, '已回复');
+  assert.match(closed[0].evidence_link, /thread\/open\?openthreadid=omt_1&.*thread_position=2$/);
+  assert.deepEqual(closed.slice(1).map((c) => c.evidence_link), ['https://applink.feishu.cn/client/chat/open?openChatId=oc_pay', null, null]);
+  assert.equal(lark.calls.filter((c) => c.args[2].endsWith('/om_9')).length, 1);
 });

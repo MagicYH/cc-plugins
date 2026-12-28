@@ -26,12 +26,15 @@ const RECALLED_TEXT = 'This message was recalled';
 const second = (ms) => Math.floor(ms / 1000);
 const createTime = (item) => Number(item.create_time);
 
-/** 拉一页原始消息。 */
-async function fetchPage(run, chatId, { order, pageSize = PAGE_SIZE, pageToken, ...range }) {
+/**
+ * 拉一页原始消息。inThread 为 true 时 containerId 是话题 ID：参数照 lark-cli 1.0.101 `im +threads-messages-list` 的请求，
+ * 话题不支持按时间筛选，也不带 only_thread_root_messages。
+ */
+async function fetchPage(run, containerId, { order, pageSize = PAGE_SIZE, pageToken, inThread = false, ...range }) {
   const params = {
-    container_id_type: 'chat',
-    container_id: chatId,
-    only_thread_root_messages: true,
+    container_id_type: inThread ? 'thread' : 'chat',
+    container_id: containerId,
+    ...(!inThread && { only_thread_root_messages: true }),
     sort_type: order === 'asc' ? 'ByCreateTimeAsc' : 'ByCreateTimeDesc',
     page_size: pageSize,
     ...range,
@@ -42,13 +45,13 @@ async function fetchPage(run, chatId, { order, pageSize = PAGE_SIZE, pageToken, 
 }
 
 /** 逐条产出原始消息，用到下一页时才请求。 */
-async function* eachMessage(run, chatId, options) {
+async function* eachMessage(run, containerId, options) {
   let pageToken;
   do {
-    const page = await fetchPage(run, chatId, { ...options, pageToken });
+    const page = await fetchPage(run, containerId, { ...options, pageToken });
     yield* page.items;
     if (page.next !== null && (!page.next || page.next === pageToken)) {
-      throw new ButlerError(ErrorCode.LARK_ERROR, `群 ${chatId} 的消息分页中断：还有更多消息，但没有新的翻页标记`);
+      throw new ButlerError(ErrorCode.LARK_ERROR, `${containerId} 的消息分页中断：还有更多消息，但没有新的翻页标记`);
     }
     pageToken = page.next;
   } while (pageToken);
@@ -80,6 +83,26 @@ export async function fetchSince(run, chatId, afterMs, { now, limit = MAX_MESSAG
     watermark = Math.max(watermark, at);
   }
   return { items: sortByTime(items), cursor: { watermark_ms: watermark, has_more: hasMore } };
+}
+
+/** 一个话题一次最多读多少条新回复，超出时只留最新的。 */
+const MAX_REPLIES = 100;
+
+/**
+ * 读话题里晚于 afterMs 的回复，按时间正序。从最新的往回翻，因为话题不能按时间筛选。最近几秒的同样留给下一轮。
+ * @returns {Promise<{items: object[], truncated: boolean}>}
+ */
+export async function fetchReplies(run, threadId, afterMs, { now }) {
+  const settled = second(now - SETTLE_MS);
+  const items = [];
+  for await (const item of eachMessage(run, threadId, { order: 'desc', inThread: true })) {
+    const at = createTime(item);
+    if (second(at) < second(afterMs)) break;
+    if (at <= afterMs || second(at) >= settled) continue;
+    if (items.length >= MAX_REPLIES) return { items: sortByTime(items), truncated: true };
+    items.push(item);
+  }
+  return { items: sortByTime(items), truncated: false };
 }
 
 const sortByTime = (items) => items.sort((a, b) => createTime(a) - createTime(b));

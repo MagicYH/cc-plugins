@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseTime } from '../lib/time.js';
-import { fakeLark, memoryTables, runCli, tempEnv } from './helpers.js';
+import { fakeLark, memoryTables, minuteOf, runCli, tempEnv } from './helpers.js';
 
 /** actual 里这几个字段的值要和 expected 一致。 */
 function assertHas(actual, expected) {
@@ -24,15 +24,16 @@ function world({ seed = {}, chatId } = {}) {
   // om_none 不存在，om_other 在别的群，其余都在 oc_pay
   const lark = fakeLark((args) => {
     const id = args[2]?.split('/').at(-1);
-    return args[0] === 'api' ? { items: id === 'om_none' ? [] : [{ message_id: id, chat_id: id === 'om_other' ? 'oc_other' : 'oc_pay' }] } : {};
+    return args[0] === 'api' ? { items: id === 'om_none' ? [] : [{ message_id: id, chat_id: id === 'om_other' ? 'oc_other' : 'oc_pay', create_time: minuteOf(id) }] } : {};
   });
+  const deps = { lark, tables, now: () => NOW };
   const run = async (...argv) => {
-    const { code, out } = await runCli(['mine', ...argv], env, { lark, tables, now: () => NOW });
+    const { code, out } = await runCli(['mine', ...argv], env, deps);
     assert.equal(code, out.ok ? 0 : 1);
     return out.ok ? out.data : out.error;
   };
   const w = {
-    tables, run, todos: tables.todos.rows, mine: tables.mine.rows,
+    tables, env, deps, run, todos: tables.todos.rows, mine: tables.mine.rows,
     add: (item) => {
       const path = join(env.BUTLER_HOME, 'in.json');
       writeFileSync(path, JSON.stringify(item));
@@ -111,7 +112,7 @@ test('扫描直接记给我的：新建、去重、并入', async () => {
 
 test('来源和依据的消息不存在、不在源群：不写', async () => {
   for (const id of ['om_none', 'om_other']) {
-    const w = world({ seed: waiting({ chat_id: 'oc_pay' }) });
+    const w = world({ seed: waiting({ chat_id: 'oc_pay', message_ids: 'om_1' }) });
     const before = structuredClone([w.todos, w.mine]);
     for (const out of [await w.add({ ...FROM_CHAT, message_id: id }), await w.run('update', 'M-4T9X', '--status', '已完成', '--evidence-message', id)]) {
       assert.equal(out.code, 'invalid_args');
@@ -136,7 +137,7 @@ test('mine update：四种结果', async () => {
   const cases = [
     [{}, ['--status', '已完成', '--result', '已回复'], { status: '已完成', result: '已回复', closed_reported_at: null }, { result: '已回复', closed_reported_at: NOW }],
     [{}, ['--status', '已完成', '--by-me'], { status: '已完成', close_evidence: '我说的', closed_reported_at: NOW }, { closed_reported_at: NOW }],
-    [{ after_done: '等别人', review_at: 99 }, ['--status', '已完成', '--evidence-message', 'om_9'], { status: '等别人', review_at: 99, review_count: 0 }, { close_evidence: 'om_9', closed_reported_at: null }],
+    [{ after_done: '等别人', review_at: 99, chat_id: 'oc_pay', message_ids: 'om_1' }, ['--status', '已完成', '--evidence-message', 'om_9'], { status: '等别人', review_at: 99, review_count: 0 }, { close_evidence: 'om_9', closed_reported_at: null }],
     [{ kind: '待决定' }, ['--status', '已完成', '--decision', '选 A', '--by-me'],
       { status: '进行中', decision: '选 A', dispatched_at: null, dispatch_count: 0, review_count: 0, closed_reported_at: null, progress: '2026-12-24 10:09 我的决定（M-4T9X）：选 A' },
       { result: '选 A', closed_reported_at: NOW }],
@@ -239,6 +240,49 @@ test('mine reopen：没有管家待办的直接改回；有的恢复 B 并新建
     assertHas(w.todos[0], { status: '等我处理', mine_id: out.id });
     if (status === '已完成') assert.equal(w.todos[0].closed_reported_at, null);
   }
+});
+
+test('自动关闭：重开之后，之前的消息不能再用，不管重开记在 M 还是 B', async () => {
+  const from = { chat_id: 'oc_pay', message_ids: 'om_1' };
+  const close = (w, id, message) => w.run('update', id, '--status', '已完成', '--evidence-message', message);
+  // 没有 B
+  const alone = world({ seed: { mine: [mine({ from_todo: null, kind: '亲自办', ...from })] } });
+  assert.equal((await close(alone, 'M-4T9X', 'om_9')).status, '已完成');
+  assert.equal((await close(alone, 'M-4T9X', 'om_9')).status, '已完成');
+  assert.equal((await close(alone, 'M-4T9X', 'om_10')).code, 'invalid_transition');
+  await alone.run('reopen', 'M-4T9X', '--reason', '没解决');
+  for (const id of ['om_9', 'om_10']) assert.equal((await close(alone, 'M-4T9X', id)).code, 'invalid_args');
+  assert.equal((await close(alone, 'M-4T9X', 'om_610')).status, '已完成');
+
+  // 有 B：重开生成新编号；对 B 执行也一样
+  for (const status of ['等我处理', '等别人']) {
+    const w = world({ seed: waiting(from, from) });
+    await close(w, 'M-4T9X', 'om_9');
+    w.todos[0].status = status === '等别人' ? '等别人' : w.todos[0].status;
+    const { id } = await w.run('reopen', 'M-4T9X', '--reason', '没解决');
+    assert.equal((await close(w, id, 'om_9')).code, 'invalid_args');
+    const { out } = await runCli(['todo', 'update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_9'], w.env, w.deps);
+    assert.equal(out.error.code, 'invalid_args');
+    assert.equal((await close(w, id, 'om_610')).status, '已完成');
+  }
+
+  // 重开的是 B，之后才转成新的 M
+  const later = world({ seed: { todos: [todo({ ...from, progress: '2026-12-24 10:09 重开：没解决' })] } });
+  const { id } = await later.add(REPLY);
+  assert.equal((await close(later, id, 'om_9')).code, 'invalid_args');
+  assert.equal((await close(later, id, 'om_610')).status, '已完成');
+});
+
+test('自动关闭：待决定在群里给了结论，B 继续；崩溃后同一条依据重跑只补 M', async () => {
+  const from = { chat_id: 'oc_pay', message_ids: 'om_1' };
+  const w = world({ seed: waiting({ kind: '待决定', ...from }, from) });
+  const run = () => w.run('update', 'M-4T9X', '--status', '已完成', '--decision', '选 A', '--evidence-message', 'om_9');
+  await w.crash(2, run);
+  assert.equal((await run()).todo_status, '进行中');
+  assertHas(w.mine[0], { status: '已完成', result: '选 A', close_evidence: 'om_9', closed_reported_at: null });
+  const after = structuredClone([w.todos, w.mine]);
+  assert.equal((await run()).status, '已完成');
+  assert.deepEqual([w.todos, w.mine], after);
 });
 
 test('mine reopen：没结束的、B 另有未结束 M 的都不行', async () => {

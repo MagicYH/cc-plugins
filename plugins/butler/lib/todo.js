@@ -6,7 +6,7 @@
 import { randomInt } from 'node:crypto';
 import { ButlerError, ErrorCode } from './errors.js';
 import { chatNames, requireChatId } from './chat.js';
-import { checkMessage } from './message-link.js';
+import { checkMessage, isGone } from './message-link.js';
 import { formatTime, parseTime } from './time.js';
 
 export const DIRECT = '我直接派的';
@@ -201,7 +201,7 @@ export async function assertWorkChat(ctx, todo) {
 
 // ---------- 去重和并入 ----------
 
-const messageIds = (row) => (row.message_ids ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+export const messageIds = (row) => (row.message_ids ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
 const hasMessage = (row, id) => messageIds(row).includes(id);
 
 /**
@@ -220,6 +220,45 @@ export async function checkEvidence(ctx, row, messageId) {
   requireMessageId(messageId);
   const { problem } = await checkMessage(ctx, row.chat_id, messageId);
   if (problem) throw invalid(`--evidence-message 不对：${problem}`);
+}
+
+/** 消息的发送时间。查不到结论时抛错：自动关闭宁可不关，也不凭没核对过的依据关。 */
+async function sentAt(ctx, chatId, messageId, label) {
+  const { problem, created_at: at, error } = await checkMessage(ctx, chatId, messageId);
+  if (problem) throw invalid(`${label}不对：${problem}`);
+  if (at !== null) return at;
+  if (!error || isGone(error)) throw invalid(`${label} ${messageId} 已删除或没有发送时间，不能自动关闭`);
+  throw new ButlerError(error.code ?? ErrorCode.LARK_ERROR, `没能核对${label} ${messageId}，没有关闭，可以重试：${error.message}`, error.lark);
+}
+
+const MINUTE = 60_000;
+/** reopenTodo、reopenMine 写下的重开记录，见 appendLine。 */
+const REOPENED = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) 重开(?: M-\w{4})?：/gm;
+
+/** 最近一次重开的时间，只精确到分钟，所以取那一分钟的末尾；没有重开过为 0。 */
+function reopenedAt(rows) {
+  const times = rows.flatMap((row) => [...`${row.progress ?? ''}\n${row.reason ?? ''}`.matchAll(REOPENED)]).map(([, time]) => parseTime(time) + MINUTE);
+  return Math.max(0, ...times);
+}
+
+/** 这条的关闭依据里有没有这条消息。 */
+export const closedBy = (row, messageId) => Boolean(messageId) && (row.close_evidence ?? '').split('；').includes(messageId);
+
+/**
+ * 自动关闭（只有群消息作依据，不是我亲口说的）的核对：依据要在源群里，晚于最后一条来源消息，也晚于最近一次重开。
+ * 已经用同一条依据结束的不再核对，那是重跑。
+ * @param {object[]} linked 关联的 B 或 M。重开可能只记在其中一边
+ */
+export async function checkCloseEvidence(ctx, row, linked, messageId) {
+  requireMessageId(messageId);
+  if (isEnded(row) && closedBy(row, messageId)) return;
+  const source = messageIds(row).at(-1);
+  if (!row.chat_id || !source) throw invalid(`${row.id} 没有来源群消息，不能靠群消息关闭`);
+  // 我在表格里直接把状态改回来的，没有重开记录，但依据还留着
+  if (!isEnded(row) && closedBy(row, messageId)) throw invalid(`${row.id} 用 ${messageId} 关闭过又被改回来，不能再用它关闭`);
+  const at = await sentAt(ctx, row.chat_id, messageId, '--evidence-message');
+  if (at < reopenedAt([row, ...linked])) throw invalid(`--evidence-message 不对：${messageId} 早于 ${row.id} 最近一次重开，不能再用它关闭`);
+  if (at <= await sentAt(ctx, row.chat_id, source, '来源消息')) throw invalid(`--evidence-message 不对：${messageId} 不晚于来源消息 ${source}`);
 }
 
 /**
@@ -475,18 +514,22 @@ export async function updateTodo(ctx, id, o) {
   for (const [flag, [key, statuses]] of Object.entries(FLAG_STATUS)) {
     if (o[key] && !statuses.includes(o.status)) throw invalid(`${flag} 只能和 --status ${statuses.join(' / ')} 一起用`);
   }
-  if (o.evidence) await checkEvidence(ctx, await getById(ctx, id, 'B'), o.evidence);
+  const closing = ENDED.includes(o.status);
+  if (o.evidence) {
+    const row = await getById(ctx, id, 'B');
+    if (closing && !o.byMe) await checkCloseEvidence(ctx, row, await openMineOf(ctx, id), o.evidence);
+    else await checkEvidence(ctx, row, o.evidence);
+  }
   return ctx.withWriteLock(async () => {
     const todo = await getById(ctx, id, 'B');
     await assertWorkChat(ctx, todo);
-    const closing = ENDED.includes(o.status);
     const openMine = closing || o.status === '进行中' ? await openMineOf(ctx, id) : [];
     const closeAll = async (row) => {
       for (const mine of openMine) await closeMineWithTodo(ctx, mine, row);
       return { id, status: row.status, closed_mine: openMine.map((m) => m.id).join(',') || null };
     };
-    // 上次只写完 B 就中断了，这次接着结束 M
-    if (closing && todo.status === o.status && openMine.length) return closeAll(todo);
+    // 上次只写完 B 就中断了，这次接着结束 M；凭同一条依据重跑的，已经都结束了也算成功
+    if (closing && ((todo.status === o.status && openMine.length) || (isEnded(todo) && closedBy(todo, o.evidence)))) return closeAll(todo);
 
     if (!o.status && isEnded(todo)) {
       throw new ButlerError(ErrorCode.INVALID_TRANSITION, `${id} ${todo.status}，不能再写进展，要接着办请先重开`);
