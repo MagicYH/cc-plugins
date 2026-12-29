@@ -29,6 +29,12 @@ function reply() {
   if (args[0] === 'whoami') return { appId: flag(args, '--profile'), available: true, onBehalfOf: { openId: 'ou_me' } };
   if (args[1] === '+chat-list') return { ok: true, data: { chats: (as === 'user' && state.userChats) || state.chats } };
   if (args[1] === '+chat-members-list') return { ok: true, data: state.members[flag(args, '--chat-id')] };
+  if (args[1] === 'chat.members') {
+    const { id_list: ids } = JSON.parse(flag(args, '--data'));
+    state.members[flag(args, '--chat-id')].bots.push(...ids.map((id) => ({ member_id: `ou_${id}`, app_id: id })));
+    return { ok: true, data: { invalid_id_list: [], not_existed_id_list: [], pending_approval_id_list: [] } };
+  }
+  if (args[1] === 'chats') return { ok: true, data: { name: state.names[flag(args, '--chat-id')], external: false, chat_mode: 'group', group_message_type: 'chat' } };
   if (args[1] === '+chat-search') return { ok: true, data: { chats: state.userChats.filter((c) => c.name.includes(flag(args, '--query'))) } };
   if (args[1] === '+messages-send') {
     (state.pushed ??= []).push({ as, to: flag(args, '--user-id'), text: flag(args, '--text') });

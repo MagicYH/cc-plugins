@@ -2,14 +2,20 @@
 //
 // - 先把待办改成「进行中」再触发：中途崩溃时它停在「进行中」，几小时后巡检会重派；反过来会重复派。
 // - 触发明确失败时退回原样，包括更新时间，否则「太久没更新」的会被当成刚更新过，几小时内不再重派。
+// - 源群里只有我和 Bot 时，管家不在也拉进去直接办，见 join.js；拉不进去照旧用影子群。
 // - 群失效后最多重走一次。
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { ButlerError, ErrorCode } from './errors.js';
-import { chatNames, requireChatId } from './chat.js';
+import { chatNames, chatPrivacy, requireChatId } from './chat.js';
+import { joinSource, markLeft } from './join.js';
 import { checkLeftShadow, checkShadow, ensureShadow, shadowById, shadowName } from './shadow.js';
 import { readToken, triggerTurn } from './trigger.js';
 import { formatTime } from './time.js';
 import { DIRECT, checkTransition, getById, isWorkChat, requireId, save } from './todo.js';
+
+/** 刚进群时 botmux 可能还不知道，等一会儿再触发一次。 */
+const JOIN_RETRY_MS = 3000;
 
 const invalid = (message) => new ButlerError(ErrorCode.INVALID_ARGS, message);
 
@@ -35,32 +41,38 @@ const started = (ctx, todo) => ({
   status: '进行中', dispatched_at: ctx.now(), ...(todo.status === '等别人' && { review_count: (todo.review_count ?? 0) + 1 }),
 });
 
-async function butlerInSource(ctx, todo) {
-  if (!todo.chat_id) return false;
-  const [chat] = await ctx.tables.chats.list([['chat_id', '==', todo.chat_id]], { limit: 1 });
-  return Boolean(chat?.butler_in_chat);
+async function profileOf(ctx, chatId) {
+  if (!chatId) return undefined;
+  const [chat] = await ctx.tables.chats.list([['chat_id', '==', chatId]], { limit: 1 });
+  return chat;
 }
 
 const sourceName = async (ctx, todo) => todo.chat_name ?? (await chatNames(ctx, [todo.chat_id])).get(todo.chat_id);
 
 /**
  * 定办事群。
- * @returns {Promise<{chatId: string, shadow: object|null, created: boolean}>} shadow 为 null 表示在源群办
+ * @param {{to?: string, name?: string, purpose?: string, notSource?: boolean}} o notSource 表示刚试过源群，叫不醒
+ * @returns {Promise<{chatId: string, shadow: object|null, created: boolean, joined?: boolean}>} shadow 为 null 表示在源群办
  */
-async function place(ctx, todo, { to, name, purpose }) {
+async function place(ctx, todo, { to, name, purpose, notSource }) {
   if (to) {
     const shadow = await shadowById(ctx, to);
     if (!shadow) throw new ButlerError(ErrorCode.NOT_FOUND, `${to} 不是使用中的影子群，可用的见 butler shadow list`);
     return { chatId: to, shadow, created: false };
   }
   const source = { chatId: todo.chat_id, shadow: null, created: false };
-  const inSource = await butlerInSource(ctx, todo);
+  const profile = await profileOf(ctx, todo.chat_id);
+  const inSource = !notSource && Boolean(profile?.butler_in_chat);
   if (todo.work_chat_id) {
     if (todo.work_chat_id === todo.chat_id && inSource) return source;
     const shadow = await shadowById(ctx, todo.work_chat_id);
     if (shadow) return { chatId: shadow.shadow_chat_id, shadow, created: false };
   }
   if (inSource) return source;
+  if (todo.source !== DIRECT && !notSource) {
+    const entered = await joinSource(ctx, todo.chat_id, profile);
+    if (entered) return { ...source, joined: entered.joined };
+  }
   if (todo.source === DIRECT && !name) {
     throw new ButlerError(ErrorCode.NEED_TARGET, `${todo.id} 是我直接派的，还没有办事群。从 butler shadow list 里选一个用 --to 派，或用 --new 新建`);
   }
@@ -80,7 +92,7 @@ async function place(ctx, todo, { to, name, purpose }) {
  * @param {object} todo 当前这一行；改派时办事群还是原来的
  * @returns {Promise<{trigger_id: string|null}|null>} null 表示办事群已不能用，已清空办事群，要重走一次
  */
-async function start(ctx, todo, { chatId, shadow }) {
+async function start(ctx, todo, { chatId, shadow, joined }) {
   const moved = todo.work_chat_id;
   if (shadow && !await checkShadow(ctx, shadow)) {
     await patch(ctx, todo, { work_chat_id: null });
@@ -106,6 +118,10 @@ async function start(ctx, todo, { chatId, shadow }) {
   let result;
   try {
     result = await triggerTurn(ctx, chatId, todo.id);
+    if (result.not_in_chat && joined) {
+      await sleep(ctx.joinRetryMs ?? JOIN_RETRY_MS);
+      result = await triggerTurn(ctx, chatId, todo.id);
+    }
   } catch (e) {
     if (e.code !== ErrorCode.TRIGGER_UNKNOWN) await restore();
     throw e;
@@ -115,8 +131,13 @@ async function start(ctx, todo, { chatId, shadow }) {
   if (shadow) {
     await checkLeftShadow(ctx, shadow);
   } else {
-    const [chat] = await ctx.tables.chats.list([['chat_id', '==', chatId]], { limit: 1 });
-    if (chat) await ctx.tables.chats.update(chat.record_id, { butler_in_chat: false });
+    const members = await chatPrivacy(ctx.lark.user, chatId, { openId: ctx.config.open_id, appId: ctx.config.app_id }).catch(() => null);
+    // 名单里还有它，只是 botmux 没认出来：不当成被移出
+    if (!members?.butler_in) {
+      const chat = await profileOf(ctx, chatId);
+      if (chat) await ctx.tables.chats.update(chat.record_id, { butler_in_chat: false });
+      await markLeft(ctx, chatId);
+    }
   }
   await restoreCleared(ctx, todo.id);
   return null;
@@ -125,11 +146,12 @@ async function start(ctx, todo, { chatId, shadow }) {
 /** 办事群失效：清空，让重走时重新定群。 */
 const restoreCleared = (ctx, id) => ctx.withWriteLock(async () => patch(ctx, await getById(ctx, id, 'B'), { work_chat_id: null }));
 
-const output = async (ctx, todo, { chatId, shadow, created }, previous, triggerId) => ({
+const output = async (ctx, todo, { chatId, shadow, created, joined }, previous, triggerId) => ({
   id: todo.id,
   work_chat_id: chatId,
   work_chat_name: shadow ? await shadowName(ctx, shadow) : await sourceName(ctx, todo),
   shadow_created: created,
+  ...(joined && { joined }),
   previous_work_chat_id: previous && previous !== chatId ? previous : null,
   trigger_id: triggerId,
 });
@@ -147,8 +169,9 @@ async function send(ctx, id, o) {
   if (o.name && todo.source !== DIRECT) throw invalid(`${id} 是群消息来的，办事群由命令自动定，不用 --new`);
 
   let created = false;
+  let notSource = false;
   for (let again = false; ; again = true) {
-    const target = await place(ctx, todo, again ? { ...o, to: undefined } : o);
+    const target = await place(ctx, todo, again ? { ...o, to: undefined, notSource } : o);
     created ||= target.created;
     if (moveOnly) {
       if (!await checkShadow(ctx, target.shadow)) throw new ButlerError(ErrorCode.NOT_FOUND, `${target.chatId} 已经不存在，请换一个群`);
@@ -170,6 +193,7 @@ async function send(ctx, id, o) {
     }
     const result = await start(ctx, todo, target);
     if (result) return output(ctx, todo, { ...target, created }, previous, result.trigger_id);
+    notSource = !target.shadow;
     if (again) throw new ButlerError(ErrorCode.TRIGGER_FAILED, `${id} 换了一个群仍然派不出去，下一轮再试`);
     todo = await getById(ctx, id, 'B');
   }
@@ -191,7 +215,7 @@ async function startHere(ctx, id) {
 
 /**
  * @param {{to?: string, name?: string, purpose?: string, here?: boolean}} o name 是 --new 的取值
- * @returns {Promise<{id: string, work_chat_id: string, work_chat_name: string, shadow_created: boolean, previous_work_chat_id: string|null, trigger_id: string|null}>}
+ * @returns {Promise<{id: string, work_chat_id: string, work_chat_name: string, shadow_created: boolean, joined?: true, previous_work_chat_id: string|null, trigger_id: string|null}>}
  */
 export async function dispatch(ctx, id, o) {
   requireId(id, 'B');

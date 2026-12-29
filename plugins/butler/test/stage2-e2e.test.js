@@ -64,7 +64,7 @@ async function triggerServer(logPath) {
   return `http://127.0.0.1:${String(port).trim()}`;
 }
 
-async function world() {
+async function world({ people = [{ member_id: 'ou_li', name: '李强' }], bots = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'butler-stage2-'));
   const home = join(dir, '.config', 'butler');
   const statePath = join(dir, 'lark.json');
@@ -77,7 +77,7 @@ async function world() {
   }
   writeFileSync(statePath, JSON.stringify({
     chats: [], userChats: [{ chat_id: PAY, name: '支付重构' }], names: { [PAY]: '支付重构' },
-    members: { [PAY]: { users: [{ member_id: 'ou_me', name: '我' }, { member_id: 'ou_li', name: '李强' }], bots: [] } },
+    members: { [PAY]: { users: [{ member_id: 'ou_me', name: '我' }, ...people], bots } },
     messages: { [PAY]: [message(Q_REFUND, '@_user_1 昨天退款失败的 30 笔是什么原因？', 60)] },
   }));
   const base = {
@@ -256,5 +256,76 @@ test('我直接派的：新建影子群、结果推到单聊、第二件选已�
   const answer = route.inline('butler mine update M-4T9X --status 已完成 --decision "选 A" --by-me');
   assert.equal(p2p.ok(answer, { 'M-4T9X': ask }).todo_status, '进行中');
   assert.equal(p2p.ok(route.line('butler dispatch B-7K2M'), B).work_chat_id, other.work_chat_id);
+  rmSync(w.dir, { recursive: true, force: true });
+});
+
+test('只有我和 Bot 的群：管家自动进群 → 开工 → 待决定 → 群里拍板 → 追问其他 Bot → 下轮扫描不自记 → 完成', async () => {
+  const w = await world({ people: [], bots: [{ member_id: 'ou_deploy', app_id: 'cli_deploy', name: '部署助手' }] });
+  const { p2p } = w;
+  const round = () => {
+    const ids = { 'scan-20261224-1010': p2p.ok(scan.line('butler scan')).run_id };
+    assert.equal(p2p.sh(scan.block('rm -rf /tmp/butler/scan-*'), ids).status, 0);
+    return ids;
+  };
+  const DIR = '/tmp/butler/scan-20261224-1010';
+  const ids = round();
+  writeFileSync(w.real(`${DIR}/${PAY}-todo.json`, ids), scan.block('"title": "排查 12-23 退款失败的 30 笔",\n    "evidence"'));
+  const [{ id }] = p2p.ok(scan.line('butler todo add'), ids).items;
+  const B = { 'B-7K2M': id };
+
+  // 派活：用我的身份拉管家进群，不建影子群；单聊告诉我一次
+  assert.deepEqual(patrol(w).todos.map((t) => t.id), [id]);
+  const sent = p2p.ok(route.line('butler dispatch B-7K2M'), B);
+  assert.deepEqual([sent.work_chat_id, sent.shadow_created, sent.joined], [PAY, false, true]);
+  assert.deepEqual(w.state().calls.filter((c) => c.args[1] === 'chat.members').map((c) => c.as), ['user']);
+  assert.equal(w.triggers()[0].target.chatId, PAY);
+  assert.deepEqual(p2p.ok(route.line('butler report list')).joined.map((j) => [j.chat_id, j.chat_name]), [[PAY, '支付重构']]);
+  assert.equal(p2p.ok(`${route.inline('butler report done --joined')} ${PAY}`).joined, 1);
+  assert.deepEqual(p2p.ok(route.line('butler report list')).joined, []);
+  w.edit((s) => s.chats.push({ chat_id: PAY, name: '支付重构' }));
+
+  // 群里开工、转我拍板、就地继续
+  const group = w.session(PAY);
+  const shown = group.ok(work.line('butler todo show'), B);
+  assert.deepEqual([shown.should_work, shown.work_chat_type], [true, '只有 Bot 的群']);
+  assert.equal(group.sh(work.block('start.md'), B).status, 0);
+  const { id: decision } = group.ok(work.block('"kind": "待决定"'), B);
+  const decided = work.block('--decision "选 A：请财务人工补退"').split('\n');
+  group.ok(decided[0], { ...B, 'M-4T9X': decision });
+  assert.equal(group.ok(decided[1], B).work_chat_id, PAY);
+
+  // 问部署助手：没进展的次数由命令管着，复查满 2 次就不能再等，要转给我
+  const ask = work.block('ask.md');
+  const later = { ...B, '2026-12-25 15:00': '2099-01-01 15:00' };
+  assert.equal(group.ok(ask, later).status, '等别人');
+  w.editRow('todos', id, { review_at: Date.now() - 1000, review_count: 1 });
+  assert.equal(p2p.ok(route.line('butler dispatch B-7K2M'), B).work_chat_id, PAY);
+  group.fails(ask, 'review_limit', later);
+
+  // 它有了实质回复：就地接着办，次数重新算
+  const butler = { sender: { id: 'cli_butler', sender_type: 'app' }, mentions: [] };
+  w.edit((s) => s.messages[PAY].push(
+    message('om_ask', `【${id}】泳道部署到哪一步了`, 9, 'cli_butler', butler),
+    message('om_reply', '部署好了', 8, 'cli_deploy', { sender: { id: 'cli_deploy', sender_type: 'app' }, parent_id: 'om_ask', mentions: [] }),
+    message('om_mine', '选 A', 7, 'ou_me', { parent_id: 'om_ask', mentions: [] }),
+  ));
+  w.editRow('todos', id, { status: '等别人', review_at: Date.now() + 9e6 });
+  const resume = work.block('--status 待派发 --evidence-message').split('\n');
+  group.ok(resume[0], { ...B, om_7a31c0de: 'om_reply' });
+  group.ok(resume[1], B);
+  assert.deepEqual([w.row('todos', id).status, w.row('todos', id).review_count], ['进行中', 0]);
+
+  // 下一轮扫描：管家的话有标记，也不能拿来关闭
+  const next = round();
+  assert.equal(p2p.ok(scan.line('butler messages'), next).substantive_count, 3);
+  const { messages } = JSON.parse(readFileSync(w.real(`${DIR}/${PAY}.json`, next), 'utf8'));
+  assert.deepEqual(messages.slice(-3).map((m) => [m.id, m.from_butler, m.reply_to]), [['om_ask', true, undefined], ['om_reply', undefined, 'om_ask'], ['om_mine', undefined, 'om_ask']]);
+  p2p.fails(`butler todo update ${id} --status 已完成 --result 好了 --evidence-message om_ask`, 'invalid_args');
+
+  group.ok(work.block('result.md'), { 'B-9D4K': id });
+  assert.equal(w.row('todos', id).status, '已完成');
+  // 有同事进群：改回源群的说话方式
+  w.edit((s) => s.members[PAY].users.push({ member_id: 'ou_li', name: '李强' }));
+  assert.equal(group.ok(work.inline('butler chat type')).type, '源群');
   rmSync(w.dir, { recursive: true, force: true });
 });

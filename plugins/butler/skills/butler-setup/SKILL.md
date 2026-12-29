@@ -49,6 +49,14 @@ botmux auth check --scope "$SCOPES" --json     # 退出码 0 表示都已就绪�
 botmux auth request --scope "$SCOPES" --json
 ```
 
+另有一项可选的 `im:chat.members:write_only`：群里除了用户全是 Bot 时，用他的身份把管家拉进去，直接在群里办，不另建影子群。告诉用户它的用途，他不想给就跳过，管家照旧用影子群，不算没配置好。
+
+```bash
+botmux auth check --scope "im:chat.members:write_only" --json     # 退出码 0 表示已就绪
+```
+
+没就绪、用户也同意的，把它加在 `$SCOPES` 后面一起申请，只点一次；因为它被拒绝或要审批时，去掉它重新申请，不要让其他步骤等它。
+
 | 用途 | 权限 |
 | --- | --- |
 | 列群、查群名、查免打扰、按群名搜群 | `im:chat:read` |

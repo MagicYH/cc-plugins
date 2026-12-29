@@ -55,7 +55,7 @@ export const isGone = (e) => [...NO_SUCH_MESSAGE, DELETED].includes(e.lark?.code
  * 核对一条消息，并取它的直达链接。先用我的身份取，失败再用 Bot 身份。不抛错。
  * @param {import('./cli.js').Context} ctx
  * @param {string|null} chatId 消息应该在的群；没有就只核对消息是否存在
- * @returns {Promise<{problem: string|null, link: string|null, parent_id: string|null, created_at: number|null, error: Error|null}>}
+ * @returns {Promise<{problem: string|null, link: string|null, parent_id: string|null, created_at: number|null, sender_id: string|null, error: Error|null}>}
  *   problem 是能断定的问题：消息不存在，或不在这个群。网络、限频、无权限等查不到结论时为 null，链接退回群链接，
  *   error 是用我的身份取时的错误。
  */
@@ -63,7 +63,8 @@ export async function checkMessage(ctx, chatId, messageId) {
   const fallback = chatId ? chatLink(chatId) : null;
   let error = null;
   const result = (problem, item) => ({
-    problem, link: (item && linkOf(item)) || fallback, parent_id: item?.parent_id || null, created_at: Number(item?.create_time) || null, error,
+    problem, link: (item && linkOf(item)) || fallback, parent_id: item?.parent_id || null, created_at: Number(item?.create_time) || null,
+    sender_id: item?.sender?.id ?? null, error,
   });
   for (const run of [ctx.lark.user, ctx.lark.bot]) {
     try {

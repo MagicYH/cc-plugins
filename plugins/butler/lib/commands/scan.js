@@ -5,6 +5,7 @@ import { checkFlags } from '../args.js';
 import { chatNames, listChats } from '../chat.js';
 import { missingGroupFields } from '../config.js';
 import { ErrorCode } from '../errors.js';
+import { syncJoins } from '../join.js';
 import { errorEntry, findChats, saveProfiles } from '../scan.js';
 import { formatTime } from '../time.js';
 
@@ -33,7 +34,8 @@ async function scan(ctx, errors) {
   }
   const found = await findChats(ctx, butlerIn);
   errors.push(...found.errors);
-  await saveProfiles(ctx, found, butlerIn);
+  const lost = await saveProfiles(ctx, found, butlerIn);
+  if (butlerIn) await syncJoins(ctx, butlerIn, lost, startedAt);
   if (ctx.groupErrors.length) errors.push({ code: ErrorCode.TABLE_OUTDATED, message: ctx.groupErrors[0] });
   await ctx.state.update((s) => {
     s.last_scan_at = startedAt;

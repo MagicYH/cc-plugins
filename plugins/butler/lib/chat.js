@@ -17,12 +17,13 @@ export function requireChatId(value) {
 /**
  * `im chats get`。调用身份要在群里才有完整信息。
  * @param {import('./lark.js').LarkRunner} run
- * @returns {Promise<{name: string|null, external: boolean}>}
+ * @returns {Promise<{name: string|null, external: boolean, plain: boolean}>} plain 表示普通群，不是话题群，也不是消息都成话题的群
  */
 export async function chatInfo(run, chatId) {
   try {
     const data = await run(['im', 'chats', 'get', '--chat-id', chatId]);
-    return { name: data?.name || null, external: Boolean(data?.external) };
+    const plain = data?.chat_mode === 'group' && data.group_message_type?.trim() !== 'thread';
+    return { name: data?.name || null, external: Boolean(data?.external), plain };
   } catch (e) {
     if (e.lark?.code === INVALID_CHAT) throw new ButlerError(ErrorCode.NOT_FOUND, `群 ${chatId} 不存在`);
     throw e;
@@ -100,16 +101,38 @@ export async function muteStates(run, chatIds) {
 }
 
 /**
- * 群里是否只有我和管家。以 Bot 身份调用。
- * @returns {Promise<{private: boolean, owner_in: boolean}>} 成员名单被服务端截断时按不私密处理
+ * 群里有谁：private 是只有我和管家，only_bots 是除了我没有别的真人。调用身份要在群里。
+ * 成员名单被服务端截断、或看不出全不全时，两项都为假。
+ * @returns {Promise<{private: boolean, only_bots: boolean, owner_in: boolean, butler_in: boolean}>}
  */
 export async function chatPrivacy(run, chatId, { openId, appId }) {
   const data = await run(['im', '+chat-members-list', '--chat-id', chatId, '--page-all', '--page-limit', '0']);
   const users = data?.users ?? [];
   const bots = data?.bots ?? [];
   const ownerIn = users.some((u) => u.member_id === openId);
-  const others = users.some((u) => u.member_id !== openId) || bots.some((b) => b.app_id !== appId) || Boolean(data?.truncations?.length);
-  return { private: ownerIn && !others, owner_in: ownerIn };
+  const people = users.some((u) => u.member_id !== openId) || Boolean(data?.truncations?.length);
+  const complete = Boolean(data?.users && data.bots) && !data.has_more && !(data.user_total > users.length);
+  return {
+    private: ownerIn && !people && !bots.some((b) => b.app_id !== appId),
+    only_bots: ownerIn && !people && complete,
+    owner_in: ownerIn,
+    butler_in: bots.some((b) => b.app_id === appId),
+  };
+}
+
+/** 是不是只有我和 Bot 的普通群，管家可以在里面直接办事。外部群和话题群不算。 */
+export async function botOnlyChat(run, chatId, { open_id: openId, app_id: appId }) {
+  const { external, plain } = await chatInfo(run, chatId);
+  const members = await chatPrivacy(run, chatId, { openId, appId });
+  return { only_bots: members.only_bots && plain && !external, butler_in: members.butler_in };
+}
+
+/** 办事群的种类，决定管家在里面怎么说话。判断不出时按最克制的「源群」。当前会话就在这个群里时用管家身份查。 */
+export async function chatType(ctx, chatId, isShadow) {
+  if (isShadow) return '影子群';
+  const run = ctx.chatId === chatId ? ctx.lark.bot : ctx.lark.user;
+  const { only_bots: onlyBots } = await botOnlyChat(run, chatId, ctx.config).catch(() => ({ only_bots: false }));
+  return onlyBots ? '只有 Bot 的群' : '源群';
 }
 
 /** 调用者不在群里，或群已经不在了。 */

@@ -5,7 +5,7 @@
 
 import { randomInt } from 'node:crypto';
 import { ButlerError, ErrorCode } from './errors.js';
-import { chatNames, requireChatId } from './chat.js';
+import { chatNames, chatType, requireChatId } from './chat.js';
 import { checkMessage, isGone } from './message-link.js';
 import { formatTime, parseTime } from './time.js';
 
@@ -222,11 +222,11 @@ export async function checkEvidence(ctx, row, messageId) {
   if (problem) throw invalid(`--evidence-message 不对：${problem}`);
 }
 
-/** 消息的发送时间。查不到结论时抛错：自动关闭宁可不关，也不凭没核对过的依据关。 */
+/** 消息的发送时间和发送人。查不到结论时抛错：自动关闭宁可不关，也不凭没核对过的依据关。 */
 async function sentAt(ctx, chatId, messageId, label) {
-  const { problem, created_at: at, error } = await checkMessage(ctx, chatId, messageId);
+  const { problem, created_at: at, sender_id: senderId, error } = await checkMessage(ctx, chatId, messageId);
   if (problem) throw invalid(`${label}不对：${problem}`);
-  if (at !== null) return at;
+  if (at !== null) return { at, senderId };
   if (!error || isGone(error)) throw invalid(`${label} ${messageId} 已删除或没有发送时间，不能自动关闭`);
   throw new ButlerError(error.code ?? ErrorCode.LARK_ERROR, `没能核对${label} ${messageId}，没有关闭，可以重试：${error.message}`, error.lark);
 }
@@ -245,7 +245,7 @@ function reopenedAt(rows) {
 export const closedBy = (row, messageId) => Boolean(messageId) && (row.close_evidence ?? '').split('；').includes(messageId);
 
 /**
- * 自动关闭（只有群消息作依据，不是我亲口说的）的核对：依据要在源群里，晚于最后一条来源消息，也晚于最近一次重开。
+ * 自动关闭（只有群消息作依据，不是我亲口说的）的核对：依据要在源群里，不是管家自己发的，晚于最后一条来源消息，也晚于最近一次重开。
  * 已经用同一条依据结束的不再核对，那是重跑。
  * @param {object[]} linked 关联的 B 或 M。重开可能只记在其中一边
  */
@@ -256,9 +256,10 @@ export async function checkCloseEvidence(ctx, row, linked, messageId) {
   if (!row.chat_id || !source) throw invalid(`${row.id} 没有来源群消息，不能靠群消息关闭`);
   // 我在表格里直接把状态改回来的，没有重开记录，但依据还留着
   if (!isEnded(row) && closedBy(row, messageId)) throw invalid(`${row.id} 用 ${messageId} 关闭过又被改回来，不能再用它关闭`);
-  const at = await sentAt(ctx, row.chat_id, messageId, '--evidence-message');
+  const { at, senderId } = await sentAt(ctx, row.chat_id, messageId, '--evidence-message');
+  if (senderId === ctx.config.app_id) throw invalid(`--evidence-message 不对：${messageId} 是管家自己发的，不能用来关闭`);
   if (at < reopenedAt([row, ...linked])) throw invalid(`--evidence-message 不对：${messageId} 早于 ${row.id} 最近一次重开，不能再用它关闭`);
-  if (at <= await sentAt(ctx, row.chat_id, source, '来源消息')) throw invalid(`--evidence-message 不对：${messageId} 不晚于来源消息 ${source}`);
+  if (at <= (await sentAt(ctx, row.chat_id, source, '来源消息')).at) throw invalid(`--evidence-message 不对：${messageId} 不晚于来源消息 ${source}`);
 }
 
 /**
@@ -434,6 +435,7 @@ export async function showTodo(ctx, id) {
   const [shadow] = todo.work_chat_id ? await ctx.tables.shadows.list([['shadow_chat_id', '==', todo.work_chat_id]], { limit: 1 }) : [];
   return {
     should_work: todo.status === '进行中' && Boolean(ctx.chatId) && todo.work_chat_id === ctx.chatId,
+    work_chat_type: todo.work_chat_id ? await chatType(ctx, todo.work_chat_id, todo.work_chat_id !== todo.chat_id) : null,
     todo: view(ctx, 'todos', todo),
     chat_summary: chat?.summary ?? null,
     code_dir: shadow?.code_dir ?? null,

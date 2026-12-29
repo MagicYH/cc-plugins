@@ -5,7 +5,7 @@ import { ButlerError, ErrorCode } from '../errors.js';
 import { checkFlags, requirePositional } from '../args.js';
 import { listReport, markReported, pushReport } from '../report.js';
 
-const KINDS = ['new', 'closed', 'ask', 'errors'];
+const KINDS = ['new', 'closed', 'ask', 'joined', 'errors'];
 
 export async function run(ctx, positionals, flags) {
   switch (positionals[0]) {
