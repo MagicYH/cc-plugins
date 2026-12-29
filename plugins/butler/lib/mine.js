@@ -145,7 +145,7 @@ export async function listMine(ctx, { open, chatId }) {
 export const lacksDecision = (mine) => mine.kind === '待决定' && mine.status === '已完成' && !mine.result;
 
 /** M 处理完后 B 要写的字段。 */
-function todoPatch(ctx, todo, mine, o, result) {
+export function todoPatch(ctx, todo, mine, o, result) {
   const now = ctx.now();
   const closed = { result: result ?? null, close_evidence: closeEvidence(o), closed_reported_at: o.byMe ? now : null };
   if (o.status === '已取消') return { status: '已取消', ...closed };

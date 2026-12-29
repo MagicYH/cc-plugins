@@ -11,7 +11,7 @@ let out = '';
 
 switch (args.slice(0, args[0] === 'auth' || args[0] === 'schedule' ? 2 : 1).join(' ')) {
   case 'create-group': {
-    const chatId = 'oc_backstage';
+    const chatId = flag(args, '--name') === '[管家后台]' ? 'oc_backstage' : `oc_shadow${state.chats.length}`;
     state.chats.push({ chat_id: chatId, name: flag(args, '--name') });
     state.members[chatId] = { users: [{ member_id: 'ou_me' }], bots: [{ app_id: flag(args, '--bot') }], truncations: [] };
     out = `${chatId}\n${JSON.stringify({ ok: true, chatId })}`;

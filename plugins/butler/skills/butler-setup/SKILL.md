@@ -1,13 +1,13 @@
 ---
 name: butler-setup
-description: 初始化数字人管家：授权以用户身份读群、新建或绑定多维表格「管家台账」、加文档应用、准备管家后台群、建扫描和巡检两条定时任务、自检，以及精简旧表格的多余列。只在管家单聊里由用户本人发起。用户说"初始化管家""配置管家""换了机器，重新绑定管家的表格""检查一下管家配置""整理管家表格"，或 butler 命令报 not_initialized 时使用。
+description: 初始化数字人管家：授权以用户身份读群、新建或绑定多维表格「管家台账」、加文档应用、准备管家后台群、生成触发凭证、建扫描和巡检两条定时任务、自检，以及精简旧表格的多余列。只在管家单聊里由用户本人发起。用户说"初始化管家""配置管家""换了机器，重新绑定管家的表格""检查一下管家配置""重新生成触发凭证""整理管家表格"，或 butler 命令报 not_initialized 时使用。
 ---
 
 # 初始化管家
 
 目标：表格只建一次，之后一直复用；重复执行只补缺的，不多建表、群和定时任务。
 
-`butler` 命令输出 JSON：成功 `{"ok": true, "data": …}`，失败 `{"ok": false, "error": {"code", "message"}}`。看 `ok` 判断成败。
+`butler` 不在 PATH 里。下文命令里的 `butler` 都指 `${CLAUDE_PLUGIN_ROOT}/bin/butler`，执行时写这个完整路径。它输出 JSON：成功 `{"ok": true, "data": …}`，失败 `{"ok": false, "error": {"code", "message"}}`。看 `ok` 判断成败。
 
 ## 开始前
 
@@ -29,7 +29,7 @@ description: 初始化数字人管家：授权以用户身份读群、新建或�
 butler init
 ```
 
-- 成功（`action` 为 `checked`）：已经配置过。逐项看 `checks`，再核对第 2、5、6、7 步，只补缺的。
+- 成功（`action` 为 `checked`）：已经配置过。逐项看 `checks`，再核对第 2、5、6、7、8 步，只补缺的。从 0.3 升级上来的，只缺第 7 步的触发凭证。
   - `tables` 说缺「群档案.群组」这类列：表格是旧版本建的。执行 `butler init --create` 补列，不会另建表格，也不用重走第 3 步；返回 `reused`，`added` 是补上的列。缺授权时先做第 2 步。
   - `removable` 不为空：有旧版本留下的多余列，不影响使用。告诉用户一次，他想精简就按文末「整理旧表格」做。
 - `not_initialized`，看 `message`：
@@ -109,19 +109,29 @@ butler init --backstage
 
 它按群名 `[管家后台]` 找，找到就复用，没有才建，并写进配置。告诉用户：这个群专门跑扫描，平时不用看，可以设免打扰，不要拉别人进来。
 
-### 7. 建两条定时任务
+### 7. 生成触发凭证
 
-触发 token 不用生成：它用来派活，第二阶段才需要，这一步跳过。
+派活时用它叫醒办事群。看 `butler init` 返回的 `dispatch`：`ok` 为 true 就跳过；为 false 时 `hint` 说明原因，连不上 botmux 就请用户检查它是否在运行，凭证缺失或不被接受就请用户在这台机器的**本机终端**执行下面的命令，botmux 不允许在会话里生成，你不要代为执行：
 
-**7.1 先查 feishu-inbox。** 看 `botmux schedule list` 和 `crontab -l` 里有没有 feishu-inbox 的定时任务，并问用户有没有在别处定时跑它。两者同时定时跑，同一件事会记两遍。有的话请用户先停掉那边，不要擅自替他停；用户答复前不建扫描任务。
+```bash
+mkdir -p ~/.config/butler && (umask 077; botmux token create --name butler --scopes trigger --ttl 365d --json | grep -oE 'bmx_[A-Za-z0-9_-]+' | head -1 > ~/.config/butler/trigger-token) && test -s ~/.config/butler/trigger-token && echo 已保存
+```
 
-**7.2 查重。** 执行 `botmux schedule list`，按 prompt 开头的 `【管家扫描】`、`【管家巡检】` 找：
+- 把命令原样发给用户，说明看到「已保存」就行。凭证直接写进文件，屏幕上不显示。**不要让他把凭证发到聊天里**，你也不要读出或转述它：拿到的人能触发这台机器上的 Bot 干活。
+- 用户说做完了，再执行一次 `butler init`，`dispatch` 的 `ok` 为 true 才算通过。没有它，其余功能照常，只是不能派活。
+- 有效期一年。过期、泄露或派活报凭证无效时，请他在本机终端执行 `botmux token list`，用 `botmux token revoke` 加编号吊销旧的，再执行一次上面的生成命令，会覆盖旧文件。
+
+### 8. 建两条定时任务
+
+**8.1 先查 feishu-inbox。** 看 `botmux schedule list` 和 `crontab -l` 里有没有 feishu-inbox 的定时任务，并问用户有没有在别处定时跑它。两者同时定时跑，同一件事会记两遍。有的话请用户先停掉那边，不要擅自替他停；用户答复前不建扫描任务。
+
+**8.2 查重。** 执行 `botmux schedule list`，按 prompt 开头的 `【管家扫描】`、`【管家巡检】` 找：
 
 - 已有且启用，群也对：不再建。列表只显示群 ID 的前 12 位：扫描任务对应配置里的 `backstage_chat_id`，巡检任务对应 `p2p_chat_id`。
 - 已有但暂停：问用户是否恢复，用 `botmux schedule resume` 加任务 ID，不新建。
 - 已有但群不对，或同一种有多条：列给用户，经他同意后用 `botmux schedule remove` 删掉多余的，再补缺的。
 
-**7.3 建缺的。** 在当前这个用户本人触发的回合里、在单聊里执行：
+**8.3 建缺的。** 在当前这个用户本人触发的回合里、在单聊里执行：
 
 ```bash
 BACKSTAGE=$(node -p 'JSON.parse(require("fs").readFileSync(require("os").homedir() + "/.config/butler/config.json", "utf8")).backstage_chat_id')
@@ -134,18 +144,18 @@ botmux schedule add "40 9,10,11,12,13,14,15,16,17,18,19 * * *" "【管家巡检�
 - 建完再执行一次 `botmux schedule list`，确认两条各只有一条、下次执行时间对得上。
 - 频率以后用 `botmux schedule update` 改，不要删了重建。
 
-### 8. 关掉源群里的状态卡片
+### 9. 关掉源群里的状态卡片
 
 管家所在的源群里，botmux 每轮会发一张执行进度卡片，会打扰同事。请用户在**每个有管家的源群**里亲自发一次 `/card off`。管家没进任何源群就不用做。以后把管家拉进新群时也要发一次。
 
-### 9. 自检并汇报
+### 10. 自检并汇报
 
 再执行一次 `butler init`，告诉用户：
 
 - 哪些通过，哪些还要处理、具体做什么。
 - 表格链接。
 - 下一次扫描和巡检的时间。想现在就试，可以在后台群说「按 butler-scan 技能执行一轮」，跑完后在单聊说「现在巡检一次」。
-- 第一阶段只负责找事、记待办和提醒，不会替他办事。
+- 管家能推进的事，巡检时会派到办事群去办：管家在源群就在源群，否则自动建一个只有他和管家的「影子群」。它只查资料、写方案，不改代码，不替他回复同事。积压多时每轮最多派 3 件。
 - 设了免打扰的群不会扫，包括里面 @他 的消息。
 - 哪些群的内容不适合交给模型处理，现在就说，用 butler-route 技能的「忽略群」设好再等第一次扫描。
 

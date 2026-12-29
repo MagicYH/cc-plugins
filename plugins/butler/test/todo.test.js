@@ -218,7 +218,9 @@ test('todo list：--open、--due、--chat-id、--source，时间是北京时间�
   const ids = async (...flags) => (await w.run('list', ...flags)).todos.map((t) => t.id.slice(2, 3)).join('');
   assert.equal(await ids(), '2346789A');
   assert.equal(await ids('--open'), '2346789');
-  assert.equal(await ids('--due'), '2347');
+  // 每轮最多 3 条，B-7777 留给下一轮
+  assert.equal(await ids('--due'), '234');
+  assert.equal((await w.run('list', '--due')).deferred, 1);
   assert.equal(await ids('--chat-id', 'oc_pay'), '2A');
   assert.equal(await ids('--open', '--source', '我直接派的'), '7');
   assert.equal((await w.run('list', '--source', '邮件')).code, 'invalid_args');

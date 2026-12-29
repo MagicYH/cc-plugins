@@ -4,10 +4,10 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
-import { chatNames } from './chat.js';
+import { chatLink, chatNames } from './chat.js';
 import { lacksDecision } from './mine.js';
 import { checkMessage } from './message-link.js';
-import { DIRECT, ENDED, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
+import { DIRECT, ENDED, assertWorkChat, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -186,5 +186,43 @@ export async function markReported(ctx, { new: added = [], closed = [], ask = []
       });
     }
     return count;
+  });
+}
+
+/** 单聊消息里每段文字最多多长，全文在表格里。 */
+const MAX_TEXT = 2000;
+
+function pushText(ctx, todo, mine) {
+  const cut = (text) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}……（全文见表格）` : text);
+  const lines = mine
+    ? [`【${mine.id}】${mine.kind}：${mine.title}`, mine.reason, mine.options, mine.kind === '待决定' ? `回复「${mine.id} 选 …」即可，管家会接着办。` : `办完回复「${mine.id} 已处理」。`]
+    : [`【${todo.id}】${todo.status}：${todo.title}`, todo.result];
+  return [...lines.filter(Boolean).map(cut), todo.work_chat_id && `办事群：${chatLink(todo.work_chat_id)}`].filter(Boolean).join('\n');
+}
+
+/**
+ * 把我直接派的任务的结果，或要我处理的事，以管家身份发到我的单聊，并标记为已告诉。
+ * 已经告诉过的不再发，message_id 为 null。发送带幂等键：发出后没标记成功，重跑也不会多发。
+ */
+export async function pushReport(ctx, id) {
+  requireId(id, 'B');
+  if (!ctx.config) throw notInitialized(ctx);
+  return ctx.withWriteLock(async () => {
+    const todo = await getById(ctx, id, 'B');
+    await assertWorkChat(ctx, todo);
+    if (todo.source !== DIRECT) throw new ButlerError(ErrorCode.INVALID_ARGS, `${id} 是群消息来的，由巡检通知，不用 report push`);
+    const mine = todo.status === '等我处理' ? await getById(ctx, todo.mine_id, 'M') : null;
+    if (!mine && !isEnded(todo)) throw new ButlerError(ErrorCode.INVALID_TRANSITION, `${id} 还是「${todo.status}」，办完或转给我之后才能通知`);
+    const [row, field] = mine ? [mine, 'reported_at'] : [todo, 'closed_reported_at'];
+    let messageId = null;
+    if (!row[field]) {
+      const data = await ctx.lark.bot(['im', '+messages-send', '--user-id', ctx.config.open_id, '--text', pushText(ctx, todo, mine),
+        '--idempotency-key', `butler-${row.id}-${row.updated_at ?? 0}`]);
+      messageId = data?.message_id ?? null;
+    }
+    // 先标 B 名下的 M 再标 B，理由同 markReported
+    if (!mine) await markMineReported(ctx, id);
+    if (!row[field]) await ctx.tables[tableOf(row.id)].update(row.record_id, { [field]: ctx.now() });
+    return { id, message_id: messageId };
   });
 }

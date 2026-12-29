@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 可执行的假 lark-cli，端到端测试用（BUTLER_LARK_BIN 指向它）。
-// 状态存在 FAKE_LARK_STATE 指向的 JSON 文件里：fakeBase 的状态，加 {chats, members, botDenied, calls}，
+// 状态存在 FAKE_LARK_STATE 指向的 JSON 文件里：fakeBase 的状态，加 {chats, members, botDenied, calls, pushed}，
 // 读群时再加 {userChats, messages: {群ID: [原始消息]}}；没有 userChats 时两种身份看到的群一样。
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { fakeBase, fakeMessages, fakeMute, flag, isMuteCall } from './helpers.js';
@@ -30,6 +30,10 @@ function reply() {
   if (args[1] === '+chat-list') return { ok: true, data: { chats: (as === 'user' && state.userChats) || state.chats } };
   if (args[1] === '+chat-members-list') return { ok: true, data: state.members[flag(args, '--chat-id')] };
   if (args[1] === '+chat-search') return { ok: true, data: { chats: state.userChats.filter((c) => c.name.includes(flag(args, '--query'))) } };
+  if (args[1] === '+messages-send') {
+    (state.pushed ??= []).push({ as, to: flag(args, '--user-id'), text: flag(args, '--text') });
+    return { ok: true, data: { message_id: `om_push${state.pushed.length}` } };
+  }
   if (args[0] === 'api') return { ok: true, data: rawApi(args[2]) };
   if (args[0] === 'base' && as === 'bot' && state.botDenied) {
     return { ok: false, identity: as, error: { type: 'api', subtype: 'unknown', code: 1254302, message: 'The role has no permissions.' } };
