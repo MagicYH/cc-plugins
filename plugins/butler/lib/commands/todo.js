@@ -11,7 +11,7 @@ const actions = {
   },
   async list(ctx, _positionals, flags) {
     checkFlags(flags, ['open', 'due', 'chat-id', 'source']);
-    return { todos: await listTodos(ctx, { open: Boolean(flags.open), due: Boolean(flags.due), chatId: flags['chat-id'], source: flags.source }) };
+    return listTodos(ctx, { open: Boolean(flags.open), due: Boolean(flags.due), chatId: flags['chat-id'], source: flags.source });
   },
   async show(ctx, positionals, flags) {
     checkFlags(flags, []);

@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   scan_overdue_hours: 3,
   stale_hours: 4,
   max_dispatch: 3,
+  due_limit: 3,
   max_review: 2,
 });
 

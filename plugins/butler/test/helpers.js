@@ -157,8 +157,10 @@ export function memoryTables(seed = {}, { onWrite = () => {} } = {}) {
 export async function runCli(argv, env, deps) {
   const chunks = [];
   const original = process.stdout.write;
-  process.stdout.write = (s) => {
-    chunks.push(String(s));
+  process.stdout.write = (s, ...rest) => {
+    // 测试框架自己的输出是 Buffer，命令等网络时它可能插进来，要放行
+    if (typeof s !== 'string') return original.call(process.stdout, s, ...rest);
+    chunks.push(s);
     return true;
   };
   let code;

@@ -120,7 +120,7 @@ cc-plugins/
 
 ### 数字人管家（butler 插件）
 
-装在一个跑在 botmux 上的管家 Bot 里，定时以用户本人身份扫群，把该我做的事和每个群的摘要写进多维表格「管家台账」，在单聊里通知。目前是第一阶段：只找事、记待办和提醒，不替我办事。详见 [plugins/butler/README.md](plugins/butler/README.md)，设计见 [docs/butler-design.md](docs/butler-design.md)。
+装在一个跑在 botmux 上的管家 Bot 里，定时以用户本人身份扫群，把该我做的事和每个群的摘要写进多维表格「管家台账」，在单聊里通知；能推进的事派到办事群去查资料、写方案，不改代码，不替我回复同事。详见 [plugins/butler/README.md](plugins/butler/README.md)，设计见 [docs/butler-design.md](docs/butler-design.md)。
 
 - 安装：`/plugin install butler@cc-plugins`，另需 botmux 和 lark-cli（权限见插件 README）。
 - 首次使用：在管家单聊里说「初始化管家」（`butler-setup` 技能）。

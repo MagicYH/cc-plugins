@@ -10,7 +10,7 @@ import { createState } from './state.js';
 import { createTables } from './table.js';
 import { withLock } from './lock.js';
 
-const COMMANDS = ['init', 'chat', 'scan', 'threads', 'messages', 'commit', 'log', 'todo', 'mine', 'report'];
+const COMMANDS = ['init', 'chat', 'scan', 'threads', 'messages', 'commit', 'log', 'todo', 'mine', 'shadow', 'dispatch', 'reconcile', 'report'];
 /** 没有配置也能运行的命令：ctx.config 可能为 null。其余命令没有配置时直接报 not_initialized。 */
 const CONFIG_OPTIONAL = ['init', 'report'];
 
@@ -27,7 +27,10 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
   log --json @<文件>                                                      写运行日志
   todo add | list | show | update                                         管家待办
   mine add | list | update | reopen                                       我的待办
-  report list | done                                                      要告诉我的事
+  shadow list | update                                                    影子群
+  dispatch <编号> [--to <影子群ID> | --new <群名> --purpose <用途> | --here]  派活、改派、就地开工
+  reconcile                                                               修复两张待办表不一致
+  report list | done | push <编号>                                        要告诉我的事；push 直接发到单聊
 
 环境变量：BUTLER_HOME（本机目录，默认 ~/.config/butler）、BUTLER_LARK_BIN（lark-cli 路径）`;
 
@@ -48,6 +51,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
  * @property {Map<string, string>} nameCache 本次命令查过的群名，见 chatNames
  * @property {ReturnType<typeof createState>} state
  * @property {ReturnType<typeof createBotmux>} botmux
+ * @property {number} [triggerTimeoutMs] 触发接口的超时，测试可调短
  * @property {(name: string, fn: () => any) => Promise<any>} withLock 持有 <本机目录>/<name>.lock 执行 fn，可重入
  * @property {(fn: () => any) => Promise<any>} withWriteLock 等于 withLock('write', fn)
  */
@@ -80,6 +84,7 @@ export function buildContext(command, env, deps = {}) {
     nameCache: new Map(),
     withLock: lock,
     withWriteLock,
+    triggerTimeoutMs: deps.triggerTimeoutMs,
   };
   try {
     ctx.config = requireConfig(home, template);

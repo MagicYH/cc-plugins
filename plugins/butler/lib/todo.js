@@ -19,7 +19,6 @@ const invalid = (message) => new ButlerError(ErrorCode.INVALID_ARGS, message);
 
 /**
  * 管家待办的全部合法流转：动作 → 当前状态 → 可以变成的状态。其余一律 invalid_transition。
- * dispatch / dispatch_failed 由第二阶段的派活使用。
  */
 export const TRANSITIONS = Object.freeze({
   /** todo update */
@@ -187,7 +186,8 @@ export async function withChatNames(ctx, rows) {
 
 // ---------- 办事群限制 ----------
 
-const isWorkChat = (ctx) => Boolean(ctx.chatId) && ![ctx.config.p2p_chat_id, ctx.config.backstage_chat_id].includes(ctx.chatId);
+/** 当前会话是不是办事群：不是单聊、后台群和本机终端。 */
+export const isWorkChat = (ctx) => Boolean(ctx.chatId) && ![ctx.config.p2p_chat_id, ctx.config.backstage_chat_id].includes(ctx.chatId);
 
 /** 办事群会话只能改「办事群ID」是自己的管家待办；单聊、后台群和本机终端不限。 */
 export async function assertWorkChat(ctx, todo) {
@@ -403,6 +403,16 @@ export function isDue(todo, now, staleHours) {
   }
 }
 
+/** 巡检一轮只推进几条，免得一次建一堆群。上次没派出去的排后面，其余按截止时间、创建时间。 */
+function pickDue(ctx, rows) {
+  const { dispatch_failed: failed } = ctx.state.read();
+  const rank = (row) => [failed[row.id] ?? 0, row.due ?? Infinity, row.created_at ?? 0];
+  const ranked = rows.map((row) => ({ row, rank: rank(row) }))
+    .sort((a, b) => { const i = a.rank.findIndex((v, k) => v !== b.rank[k]); return i === -1 ? 0 : a.rank[i] < b.rank[i] ? -1 : 1; });
+  return ranked.slice(0, ctx.settings.due_limit).map(({ row }) => row);
+}
+
+/** @returns {Promise<{todos: object[], deferred?: number}>} deferred 只在 due 时有：该推进、但这一轮排不上的条数 */
 export async function listTodos(ctx, { open, due, chatId, source }) {
   const where = [];
   if (open || due) where.push(['status', 'not_in', ENDED]);
@@ -412,9 +422,10 @@ export async function listTodos(ctx, { open, due, chatId, source }) {
     where.push(['source', '==', source]);
   }
   const rows = await ctx.tables.todos.list(where.length ? where : undefined, { sort: [['created_at', 'asc']] });
-  const wanted = rows.filter((row) => !due || isDue(row, ctx.now(), ctx.settings.stale_hours));
-  return (await withChatNames(ctx, wanted))
-    .map((row) => view(ctx, 'todos', row, { omitEmpty: true }));
+  const ready = due ? rows.filter((row) => isDue(row, ctx.now(), ctx.settings.stale_hours)) : rows;
+  const wanted = due ? pickDue(ctx, ready) : ready;
+  const todos = (await withChatNames(ctx, wanted)).map((row) => view(ctx, 'todos', row, { omitEmpty: true }));
+  return { todos, ...(due && { deferred: ready.length - wanted.length }) };
 }
 
 export async function showTodo(ctx, id) {

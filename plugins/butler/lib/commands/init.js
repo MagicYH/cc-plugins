@@ -17,7 +17,8 @@ import { userOpenId } from '../lark.js';
 import { alignBase, createBase, dropRetired, inspectBase, missingNames, parseBaseToken, retiredNames, setViews } from '../provision.js';
 import { createTables } from '../table.js';
 import { createGroup } from '../botmux.js';
-import { chatPrivacy, chatState, listChats, muteStates } from '../chat.js';
+import { chatPrivacy, chatState, findPrivateGroup, muteStates } from '../chat.js';
+import { checkTrigger } from '../trigger.js';
 
 const BACKSTAGE_NAME = '[管家后台]';
 
@@ -116,21 +117,12 @@ async function ensureBackstage(ctx, lark) {
         throw new ButlerError(ErrorCode.SHADOW_LEFT, `「${BACKSTAGE_NAME}」（${config.backstage_chat_id}）还在，但管家不在里面，请把管家加回来`);
       }
     }
-    // 按创建时间翻页才不会漏群，漏了就会重复建
-    const same = (await listChats(lark.bot)).filter((c) => c.name === BACKSTAGE_NAME);
-    let chatId = null;
-    for (const c of same) {
-      // 别人也能建同名群并拉管家进来，所以只复用我在里面、且没有别人的
-      if ((await chatPrivacy(lark.bot, c.chat_id, { openId: config.open_id, appId: config.app_id })).private) {
-        chatId = c.chat_id;
-        break;
-      }
-    }
-    if (!chatId && same.length) {
+    const found = await findPrivateGroup(lark.bot, (c) => c.name === BACKSTAGE_NAME, config);
+    if (!found.chatId && found.others.length) {
       throw new ButlerError(ErrorCode.SHADOW_NOT_PRIVATE,
-        `已有名为「${BACKSTAGE_NAME}」的群（${same.map((c) => c.chat_id).join('、')}），但里面不是只有你和管家。请移出多余成员、确认你在群里，或给它改名后重试`);
+        `已有名为「${BACKSTAGE_NAME}」的群（${found.others.join('、')}），但里面不是只有你和管家。请移出多余成员、确认你在群里，或给它改名后重试`);
     }
-    chatId ??= await createGroup(ctx.botmux, { appId: config.app_id, name: BACKSTAGE_NAME });
+    const chatId = found.chatId ?? await createGroup(ctx.botmux, { appId: config.app_id, name: BACKSTAGE_NAME });
     await ctx.withWriteLock(() => writeConfig(ctx.home, { ...readConfig(ctx.home), backstage_chat_id: chatId }));
     return chatId;
   });
@@ -138,7 +130,7 @@ async function ensureBackstage(ctx, lark) {
 
 /**
  * 逐项自检。每项 {name, ok, hint?}；检查本身出错算不通过，不中断其他项。
- * removable 是旧版本留下、可以用 --tidy 删掉的列，不影响使用，不算问题。
+ * 另外两项不算问题：removable 是旧版本留下、可以用 --tidy 删掉的列；dispatch 是能不能派活，不能时其余功能照常。
  */
 async function selfCheck(ctx, lark, config) {
   const checks = [];
@@ -183,7 +175,8 @@ async function selfCheck(ctx, lark, config) {
     const { private: ok } = await chatPrivacy(lark.bot, config.backstage_chat_id, { openId: config.open_id, appId: config.app_id });
     if (!ok) return `「${BACKSTAGE_NAME}」里应当只有你和管家，请检查群成员`;
   });
-  return { checks, removable };
+  const hint = await checkTrigger({ ...ctx, config });
+  return { checks, removable, dispatch: hint ? { ok: false, hint } : { ok: true } };
 }
 
 export async function run(ctx, positionals, flags) {

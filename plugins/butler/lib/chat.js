@@ -112,6 +112,24 @@ export async function chatPrivacy(run, chatId, { openId, appId }) {
   return { private: ownerIn && !others, owner_in: ownerIn };
 }
 
+/** 调用者不在群里，或群已经不在了。 */
+export const isNotInChat = (e) => [INVALID_CHAT, DISSOLVED, NOT_IN_CHAT].includes(e.lark?.code);
+
+/**
+ * 在管家所在的群里，找一个名字符合、并且只有我和管家的。别人也能建同名群并拉管家进来，所以不能只看名字。
+ * 按创建时间翻页才不会漏群，漏了就会重复建。
+ * @param {(chat: {chat_id: string, name: string}) => boolean} matches
+ * @returns {Promise<{chatId: string|null, others: string[]}>} others 是名字符合、但成员不对的群
+ */
+export async function findPrivateGroup(run, matches, { open_id: openId, app_id: appId }) {
+  const others = [];
+  for (const { chat_id: id } of (await listChats(run)).filter(matches)) {
+    if ((await chatPrivacy(run, id, { openId, appId })).private) return { chatId: id, others };
+    others.push(id);
+  }
+  return { chatId: null, others };
+}
+
 /**
  * 按群 ID 查群名，给表格里群组列为空的行用。同一次命令里每个群只查一次；查不到时用群 ID 代替，不抛错。
  * 当前会话就在这个群里时用管家身份：办事群的回合可能拿不到我的授权。

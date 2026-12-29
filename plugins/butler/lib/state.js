@@ -10,6 +10,7 @@ import { writeJsonFile } from './files.js';
  * @property {Record<string,string>} asked 编号 → 最近一次追问我的日期（YYYY-MM-DD）
  * @property {Record<string,string>} error_reported 「群 ID:错误码」或错误码 → 最近一次通知的日期
  * @property {number|null} last_scan_at 最近一次成功的扫描的开始时间；没有档案行的群从这里往前回看
+ * @property {Record<string,number>} dispatch_failed 编号 → 最近一次没派出去的时间，派出去后删掉
  * @property {Record<string, {thread_id: string|null, seen_ms: number|null, checked_at: number}>} threads 来源消息 ID → 话题看到哪，见 threads.js
  */
 
@@ -27,6 +28,7 @@ export function createState(home, withLock) {
     } catch { /* 不存在或损坏 */ }
     return {
       asked: raw?.asked ?? {}, error_reported: raw?.error_reported ?? {}, last_scan_at: raw?.last_scan_at ?? null, threads: raw?.threads ?? {},
+      dispatch_failed: raw?.dispatch_failed ?? {},
     };
   };
   return {
