@@ -19,10 +19,11 @@ const servers = [];
 after(() => servers.forEach((s) => s.close()));
 
 /**
- * chats：群 ID → {name, users, bots, gone, left}。left 是管家不在里面。
+ * chats：群 ID → {name, users, bots, gone, left, more, info}。left 是管家不在里面，more、info 是成员名单、群信息里多返回的字段。
+ * join(群) 是拉管家进群的接口：默认拉进去，返回值当作响应。
  * reply(请求, 第几次) 返回 [状态码, 正文]，'hang' 表示一直不回应，'reset' 表示断开。
  */
-async function world({ todos = [], shadows = [], chats = {}, archive = [], mine = [], env = {}, create, reply = () => [200, { ok: true, triggerId: 'trg_1', action: 'queued' }], onWrite, token = TOKEN, settings = {} } = {}) {
+async function world({ todos = [], shadows = [], chats = {}, archive = [], mine = [], env = {}, create, join: enter, reply = () => [200, { ok: true, triggerId: 'trg_1', action: 'queued' }], onWrite, token = TOKEN, settings = {} } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let text = '';
@@ -42,19 +43,26 @@ async function world({ todos = [], shadows = [], chats = {}, archive = [], mine 
   const tokenFile = join(full.BUTLER_HOME, 'trigger-token');
   if (token) writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
   const all = { [SRC]: { name: '支付重构' }, ...chats };
+  const joins = [];
   const lark = fakeLark((args, as) => {
     const id = flag(args, '--chat-id');
     const chat = all[id];
     const denied = (code) => new ButlerError('lark_error', `飞书 ${code}`, { type: 'api', code });
     if (args[1] === '+chat-list') return { chats: Object.entries(all).filter(([, c]) => c.bots && !c.gone && !c.left).map(([k, c]) => ({ chat_id: k, name: c.name })) };
     if (chat?.fail) return new ButlerError('lark_error', '网络不通');
+    if (args[1] === 'chat.members') {
+      joins.push([as, id, flag(args, '--member-id-type'), flag(args, '--data')]);
+      if (enter) return enter(chat, joins.length);
+      chat.bots.push(...JSON.parse(flag(args, '--data')).id_list);
+      return { invalid_id_list: [], not_existed_id_list: [], pending_approval_id_list: [] };
+    }
     if (args[1] === 'chats') {
       if (!chat || chat.gone) return denied(232009);
-      return chat.left && as === 'bot' ? denied(232011) : { name: chat.name, chat_status: 'normal' };
+      return chat.left && as === 'bot' ? denied(232011) : { name: chat.name, chat_status: 'normal', chat_mode: 'group', external: false, ...chat.info };
     }
     if (args[1] === '+chat-members-list') {
       if (chat.gone || chat.left) return denied(232011);
-      return { users: (chat.users ?? ['ou_me']).map((u) => ({ member_id: u })), bots: chat.bots.map((b) => ({ app_id: b })), truncations: [] };
+      return { users: (chat.users ?? ['ou_me']).map((u) => ({ member_id: u })), bots: chat.bots.map((b) => ({ app_id: b })), truncations: [], ...chat.more };
     }
     if (args[1] === '+messages-send') return { message_id: 'om_sent' };
     throw new Error(`没想到的调用 ${args.join(' ')}`);
@@ -75,9 +83,10 @@ async function world({ todos = [], shadows = [], chats = {}, archive = [], mine 
     mine,
   }, { onWrite });
   const w = {
-    env: full, tokenFile, requests, groups, tables, all, lark,
+    env: full, tokenFile, requests, groups, joins, tables, all, lark,
+    state: () => JSON.parse(readFileSync(join(full.BUTLER_HOME, 'state.json'), 'utf8')),
     cli: async (argv, chatId) => {
-      const { out } = await runCli(argv, { ...full, ...(chatId && { BOTMUX_CHAT_ID: chatId }) }, { lark, tables, botmux, now: () => NOW, triggerTimeoutMs: 150 });
+      const { out } = await runCli(argv, { ...full, ...(chatId && { BOTMUX_CHAT_ID: chatId }) }, { lark, tables, botmux, now: () => NOW, triggerTimeoutMs: 150, joinRetryMs: 1 });
       assert.ok(!JSON.stringify(out).includes('Secret'), '输出里不能有凭证');
       return out.ok ? out.data : out.error;
     },
@@ -434,4 +443,167 @@ test('reconcile：设计 8.8 表里每一种情况，再跑一次没有可修的
   assert.deepEqual((await w.cli(['reconcile'])).fixed, []);
   assert.equal((await w.cli(['reconcile'], 'oc_other')).code, 'not_work_chat');
   rmSync(w.env.BUTLER_HOME, { recursive: true });
+});
+
+// ---------- 只有我和 Bot 的源群：把管家拉进去，直接在群里办 ----------
+
+/** 源群里除了我只有一个部署 Bot。 */
+const botOnly = (more = {}) => ({ [SRC]: { name: '部署群', users: ['ou_me'], bots: ['cli_deploy'], ...more } });
+const NOT_IN_CHAT = [403, { ok: false, error: 'bot_not_in_chat' }];
+const joinedList = async (w) => (await w.cli(['report', 'list'])).joined;
+const errorKeys = async (w) => (await w.cli(['report', 'list'])).errors.map((e) => e.key).filter((k) => k.includes('join'));
+
+test('只有我和 Bot 的源群：用我的身份拉管家进群，在群里开工，单聊只告诉一次；第二件不再拉', async () => {
+  const w = await world({ todos: [B, { id: 'B-3333' }], chats: botOnly() });
+  assert.deepEqual(await w.dispatch(), {
+    id: 'B-2222', work_chat_id: SRC, work_chat_name: '支付重构', shadow_created: false, joined: true, previous_work_chat_id: null, trigger_id: 'trg_1',
+  });
+  assert.deepEqual(w.joins, [['user', SRC, 'app_id', '{"id_list":["cli_butler"]}']]);
+  assert.deepEqual([w.groups.length, w.requests[0].body.target.chatId, w.tables.chats.rows[0].butler_in_chat], [0, SRC, true]);
+  assert.deepEqual(pick(w.todo(), 'status', 'work_chat_id', 'dispatch_count'), ['进行中', SRC, 1]);
+
+  // 没标记之前一直列着，不会漏
+  for (let i = 0; i < 2; i += 1) assert.deepEqual((await joinedList(w)).map((j) => j.chat_id), [SRC]);
+  assert.equal((await w.cli(['report', 'done', '--joined', SRC])).joined, 1);
+  assert.equal((await w.cli(['report', 'done', '--joined', SRC])).joined, 0);
+  assert.deepEqual(await joinedList(w), []);
+
+  const second = await w.cli(['dispatch', 'B-3333']);
+  assert.deepEqual([second.work_chat_id, second.joined, w.joins.length], [SRC, undefined, 1]);
+});
+
+test('不算只有 Bot 的群：有真人、名单不全、外部群、话题群、我不在、查不到，都走影子群，不拉', async () => {
+  const cases = {
+    有真人: { users: ['ou_me', 'ou_li'] },
+    被截断: { more: { truncations: ['users'] } },
+    还有下一页: { more: { has_more: true } },
+    总数对不上: { more: { user_total: 2 } },
+    没有Bot名单: { more: { bots: undefined } },
+    外部群: { info: { external: true } },
+    话题群: { info: { chat_mode: 'topic' } },
+    话题形式: { info: { group_message_type: 'thread' } },
+    没有群类型: { info: { chat_mode: undefined } },
+    我不在: { users: [] },
+    查不到: { left: true },
+  };
+  for (const [label, more] of Object.entries(cases)) {
+    const w = await world({ todos: [B], chats: botOnly(more) });
+    assert.deepEqual(pick(await w.dispatch(), 'work_chat_id', 'joined'), ['oc_new1', undefined], label);
+    assert.deepEqual([w.joins.length, await errorKeys(w)], [0, []], label);
+  }
+  const ignored = await world({ todos: [B], chats: botOnly() });
+  ignored.tables.chats.rows[0].ignored = true;
+  assert.equal((await ignored.dispatch()).work_chat_id, 'oc_new1');
+  assert.equal(ignored.joins.length, 0);
+});
+
+test('管家已经在群里但档案没记：直接用源群，不拉也不通知', async () => {
+  const w = await world({ todos: [B], chats: botOnly({ bots: ['cli_deploy', 'cli_butler'] }) });
+  assert.deepEqual(pick(await w.dispatch(), 'work_chat_id', 'joined'), [SRC, undefined]);
+  assert.deepEqual([w.joins.length, w.tables.chats.rows[0].butler_in_chat, await joinedList(w)], [0, true, []]);
+});
+
+test('已有有效影子群在办的不搬；同群新派的走源群；直接派的和 --to 不拉', async () => {
+  const w = await world({
+    todos: [{ ...B, work_chat_id: 'oc_s' }, { id: 'B-3333' }, { ...DIRECT, id: 'B-4444' }, { id: 'B-6666' }],
+    shadows: [shadowOf('oc_s')], chats: { ...botOnly(), oc_s: room() },
+  });
+  assert.equal((await w.dispatch()).work_chat_id, 'oc_s');
+  assert.equal((await w.cli(['dispatch', 'B-4444'])).code, 'need_target');
+  assert.equal((await w.cli(['dispatch', 'B-6666', '--to', 'oc_s'])).work_chat_id, 'oc_s');
+  assert.equal(w.joins.length, 0);
+  assert.deepEqual(pick(await w.cli(['dispatch', 'B-3333']), 'work_chat_id', 'joined'), [SRC, true]);
+});
+
+test('拉群失败：改用影子群并说明原因，每天最多一次；接口报错但其实进去了的照常', async () => {
+  const auth = await world({ todos: [B, { id: 'B-3333' }], chats: botOnly(), join: () => new ButlerError('auth_required', '没有授权') });
+  assert.equal((await auth.dispatch()).work_chat_id, 'oc_new1');
+  const [error] = (await auth.cli(['report', 'list'])).errors.filter((e) => e.key === 'join_auth');
+  assert.match(error.message, /部署群|支付重构/);
+  assert.match(error.message, /im:chat.members:write_only/);
+  await auth.cli(['report', 'done', '--errors', 'join_auth']);
+  assert.equal((await auth.cli(['dispatch', 'B-3333'])).work_chat_id, 'oc_new1');
+  assert.deepEqual([auth.joins.length, await errorKeys(auth)], [2, []]);
+
+  for (const join of [() => new ButlerError('lark_error', '只有群主能加'), () => ({ invalid_id_list: ['cli_butler'] }), () => ({ not_existed_id_list: ['cli_butler'] })]) {
+    const w = await world({ todos: [B], chats: botOnly(), join });
+    assert.equal((await w.dispatch()).work_chat_id, 'oc_new1');
+    assert.deepEqual([await errorKeys(w), await joinedList(w), w.tables.chats.rows[0].butler_in_chat], [[`${SRC}:join_failed`], [], false]);
+  }
+
+  const odd = await world({ todos: [B], chats: botOnly(), join: (chat) => { chat.bots.push('cli_butler'); return new ButlerError('lark_error', '超时'); } });
+  assert.deepEqual(pick(await odd.dispatch(), 'work_chat_id', 'joined'), [SRC, true]);
+  assert.deepEqual(await errorKeys(odd), []);
+});
+
+test('要审批：只申请一次；通过后下次派活直接用源群并告诉我', async () => {
+  const w = await world({ todos: [B, { id: 'B-3333' }, { id: 'B-4444' }], chats: botOnly(), join: () => ({ pending_approval_id_list: ['cli_butler'] }) });
+  assert.equal((await w.dispatch()).work_chat_id, 'oc_new1');
+  assert.equal((await w.cli(['dispatch', 'B-3333'])).work_chat_id, 'oc_new1');
+  assert.deepEqual([w.joins.length, await errorKeys(w), await joinedList(w)], [1, [`${SRC}:join_pending`], []]);
+  w.all[SRC].bots.push('cli_butler');
+  assert.deepEqual(pick(await w.cli(['dispatch', 'B-4444']), 'work_chat_id', 'joined'), [SRC, true]);
+  assert.deepEqual((await joinedList(w)).length, 1);
+});
+
+test('拉完群就崩溃：重跑不再拉，仍会告诉我；同时派两件只拉一次', async () => {
+  const w = await world({ todos: [B], chats: botOnly({ bots: ['cli_deploy', 'cli_butler'] }) });
+  writeFileSync(join(w.env.BUTLER_HOME, 'state.json'), JSON.stringify({ joins: { [SRC]: { status: 'unsure', at: 1, reported: false } } }));
+  assert.equal((await w.dispatch()).joined, true);
+  assert.deepEqual([w.joins.length, (await joinedList(w)).length], [0, 1]);
+
+  const both = await world({ todos: [B, { id: 'B-3333' }], chats: botOnly() });
+  const { buildContext } = await import('../lib/cli.js');
+  const { dispatch } = await import('../lib/dispatch.js');
+  // 每次调用飞书都让出一会儿，两边才会真的交错
+  const lark = { user: async (args) => { await new Promise((r) => { setTimeout(r, 10); }); return both.lark.user(args); }, bot: both.lark.bot };
+  const out = await Promise.all(['B-2222', 'B-3333'].map((id) => dispatch(buildContext('dispatch', both.env, { lark, tables: both.tables, now: () => NOW }), id, {})));
+  assert.deepEqual([out.map((o) => o.work_chat_id), out.filter((o) => o.joined).length, both.joins.length, both.groups.length], [[SRC, SRC], 1, 1, 0]);
+});
+
+test('我把管家移出去：改用影子群，以后不再拉；我自己加回来就恢复', async () => {
+  const w = await world({
+    todos: [B, { id: 'B-3333' }, { id: 'B-4444' }], chats: botOnly(),
+    reply: (req) => (w?.all[req.body.target.chatId]?.bots.includes('cli_butler') ? [200, { ok: true, triggerId: 't', action: 'queued' }] : NOT_IN_CHAT),
+  });
+  await w.dispatch();
+  w.all[SRC].bots = ['cli_deploy'];
+  // 档案还写着管家在，触发才发现不在
+  assert.equal((await w.cli(['dispatch', 'B-3333'])).work_chat_id, 'oc_new1');
+  assert.deepEqual([w.tables.chats.rows[0].butler_in_chat, w.state().joins[SRC].status, await joinedList(w)], [false, 'left', []]);
+  assert.equal((await w.cli(['dispatch', 'B-4444'])).work_chat_id, 'oc_new1');
+  assert.equal(w.joins.length, 1);
+  w.all[SRC].bots.push('cli_butler');
+  w.tables.todos.rows.push({ ...w.todo('B-4444'), record_id: 'rec_new', id: 'B-6666', status: '待派发', work_chat_id: null, dispatch_count: 0 });
+  assert.equal((await w.cli(['dispatch', 'B-6666'])).work_chat_id, SRC);
+  assert.equal(w.joins.length, 1);
+});
+
+test('刚进群就触发返回不在群：隔一会儿再试一次；仍不行走影子群，不当成被移出', async () => {
+  const ok = [200, { ok: true, triggerId: 't', action: 'queued' }];
+  const w = await world({ todos: [B], chats: botOnly(), reply: (_, n) => (n === 1 ? NOT_IN_CHAT : ok) });
+  assert.deepEqual(pick(await w.dispatch(), 'work_chat_id', 'joined'), [SRC, true]);
+  assert.deepEqual([w.requests.length, w.todo().dispatch_count], [2, 1]);
+
+  const never = await world({ todos: [B], chats: botOnly(), reply: ({ body }) => (body.target.chatId === SRC ? NOT_IN_CHAT : ok) });
+  assert.deepEqual(pick(await never.dispatch(), 'work_chat_id', 'joined', 'shadow_created'), ['oc_new1', undefined, true]);
+  assert.deepEqual([never.requests.length, never.joins.length, never.state().joins[SRC].status, never.tables.chats.rows[0].butler_in_chat], [3, 1, 'joined', true]);
+  assert.equal((await joinedList(never)).length, 1);
+});
+
+test('办事群的种类：影子群、只有 Bot 的群、源群；后来有真人就变回源群，查不出来按源群', async () => {
+  const bots = { bots: ['cli_deploy', 'cli_butler'] };
+  const w = await world({
+    todos: [{ ...B, status: '进行中', work_chat_id: SRC }, { id: 'B-3333', status: '进行中', work_chat_id: 'oc_s' }, { id: 'B-4444' }],
+    shadows: [shadowOf('oc_s')], chats: { ...botOnly(bots), oc_s: room() },
+  });
+  const type = async (id, chat) => (await w.cli(['todo', 'show', id], chat)).work_chat_type;
+  assert.deepEqual([await type('B-2222', SRC), await type('B-3333', 'oc_s'), await type('B-4444', SRC)], ['只有 Bot 的群', '影子群', null]);
+  assert.deepEqual(await w.cli(['chat', 'type'], SRC), { chat_id: SRC, type: '只有 Bot 的群' });
+  assert.deepEqual(await w.cli(['chat', 'type'], 'oc_s'), { chat_id: 'oc_s', type: '影子群' });
+  assert.equal((await w.cli(['chat', 'type'], 'oc_p2p')).code, 'invalid_args');
+  w.all[SRC].users.push('ou_li');
+  assert.deepEqual([await type('B-2222', SRC), (await w.cli(['chat', 'type'], SRC)).type], ['源群', '源群']);
+  w.all[SRC].fail = true;
+  assert.equal(await type('B-2222', SRC), '源群');
 });

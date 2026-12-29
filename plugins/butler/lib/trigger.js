@@ -68,7 +68,7 @@ const NOT_SENT = ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH'];
 const badToken = (home) => `botmux 不接受触发凭证，可能已过期、被吊销或没有 trigger 权限。${howTo(tokenPath(home))}`;
 
 /** 群里的会话收到的指令。butler 不在 PATH 里，怎么执行由技能说明。 */
-const instructionOf = (id) => `按 butler-work 技能处理管家待办 ${id}。先看它现在该不该由本群办，不该办就直接停止。用 botmux send 发消息时都要带 --no-mention。`;
+const instructionOf = (id) => `按 butler-work 技能处理管家待办 ${id}。先看它现在该不该由本群办，不该办就直接停止。用 botmux send 发消息时，不 @ 谁就要带 --no-mention。`;
 
 /**
  * 让群里的管家会话处理一条待办。

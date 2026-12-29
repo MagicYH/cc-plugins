@@ -191,6 +191,7 @@ export async function findChats(ctx, butlerIn) {
  * @param {Awaited<ReturnType<typeof findChats>>} found
  */
 export async function saveProfiles(ctx, found, butlerIn) {
+  const lost = [];
   const table = ctx.tables.chats;
   const owed = new Map([...found.picked, ...found.deferred, ...found.failed].map((c) => [c.chat_id, c]));
   const cleared = new Set(found.cleared);
@@ -205,6 +206,7 @@ export async function saveProfiles(ctx, found, butlerIn) {
       if (!row || row.ignored) continue;
       const id = row.chat_id;
       const wanted = { butler_in_chat: butlerIn ? butlerIn.has(id) : row.butler_in_chat };
+      if (row.butler_in_chat && !wanted.butler_in_chat) lost.push(id);
       if (owed.has(id)) Object.assign(wanted, { unread: true, watermark_ms: Math.max(row.watermark_ms ?? 0, owed.get(id).since) });
       else if (cleared.has(id)) wanted.unread = false;
       const changed = Object.entries(wanted).filter(([key, value]) => row[key] !== value);
@@ -216,4 +218,5 @@ export async function saveProfiles(ctx, found, butlerIn) {
     }));
     if (creates.length) await table.createMany(creates);
   });
+  return lost;
 }

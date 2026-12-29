@@ -117,6 +117,10 @@ test('来源和依据的消息不存在、不在源群：整批不写；查不�
   assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--evidence-message', 'om_limit')).code, 'lark_error');
   assert.equal(w.todos[0].status, '进行中');
   assert.equal((await w.run('update', 'B-7K2M', '--status', '已取消', '--by-me', '--evidence-message', 'om_limit')).status, '已取消');
+  // 管家自己发的不能当依据；我亲口说的不受影响
+  const own = world({ seed, api: (id) => ({ items: [{ message_id: id, chat_id: 'oc_pay', create_time: minuteOf(id), sender: { id: 'cli_butler', sender_type: 'app' } }] }) });
+  assert.match((await own.run('update', 'B-7K2M', '--status', '已完成', '--result', '好了', '--evidence-message', 'om_9')).message, /管家自己发的/);
+  assert.equal(own.todos[0].status, '进行中');
   // 直接派的没有源群，不能靠群消息关闭；我亲口说的只核对依据存在
   assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--evidence-message', 'om_2')).code, 'invalid_args');
   assert.equal((await w.run('update', 'B-9D4K', '--status', '已取消', '--by-me', '--evidence-message', 'om_none')).code, 'invalid_args');

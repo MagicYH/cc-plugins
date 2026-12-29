@@ -211,6 +211,9 @@ export function messageText(item) {
 /** 是否有实质内容：系统消息、表情、撤回的不算。 */
 export const isSubstantive = (item) => !isRecalled(item) && !['system', 'sticker'].includes(item.msg_type);
 
+/** 管家自己发的。Bot 发的消息，发送人是它的 App ID。 */
+export const isFromButler = (item, appId) => item.sender?.id === appId;
+
 function truncate(text) {
   if (text.length <= MAX_TEXT) return text;
   return `${text.slice(0, 1200)}…（中间省略 ${text.length - 1800} 字）…${text.slice(-600)}`;
@@ -220,9 +223,9 @@ export const mentionIds = (item) => (item.mentions ?? []).map((m) => m.id);
 
 /**
  * 原始消息 → 输出文件里的一条。为假的标记和取不到的链接不出现。
- * @param {{names?: Map<string,string>, myId: string, butlerId?: string|null}} who 都是管家应用下的 open_id
+ * @param {{names?: Map<string,string>, myId: string, butlerId?: string|null, appId: string}} who 前两个 ID 是管家应用下的 open_id，appId 是管家应用
  */
-export function compactMessage(item, { names = new Map(), myId, butlerId }) {
+export function compactMessage(item, { names = new Map(), myId, butlerId, appId }) {
   const senderId = item.sender?.id;
   const system = item.msg_type === 'system';
   const mentioned = mentionIds(item);
@@ -234,6 +237,7 @@ export function compactMessage(item, { names = new Map(), myId, butlerId }) {
     text: truncate(messageText(item)),
   };
   if (senderId === myId) out.from_me = true;
+  if (isFromButler(item, appId)) out.from_butler = true;
   if (mentioned.includes(myId)) out.mentions_me = true;
   if (butlerId && mentioned.includes(butlerId)) out.mentions_butler = true;
   if (item.parent_id) out.reply_to = item.parent_id;

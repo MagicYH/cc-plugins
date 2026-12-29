@@ -92,11 +92,12 @@ test('读话题新回复：B 和 M 共用的只读一次；处理完才推进，
   assert.deepEqual(w.content().threads[0].messages.map((m) => m.id), ['om_720']);
 });
 
-test('只有表情、系统消息的话题不交给模型，直接算看过；长话题翻页，最多留最新 100 条', async () => {
+test('只有表情、系统消息、管家自己回复的话题不交给模型，直接算看过；长话题翻页，最多留最新 100 条', async () => {
   const replies = Array.from({ length: 130 }, (_, i) => reply(`om_${i + 10}`, 'om_2'));
-  const w = world({ seed: { mine: [mine('M-2222', 'om_1'), mine('M-3333', 'om_2')] }, messages: [root('om_1'), reply('om_9', 'om_1', { msg_type: 'sticker' }), root('om_2'), ...replies] });
+  const w = world({ seed: { mine: [mine('M-2222', 'om_1'), mine('M-3333', 'om_2'), mine('M-4444', 'om_3')] }, messages: [root('om_3'), reply('om_8', 'om_3', { sender: { id: 'cli_butler', sender_type: 'app' } }), root('om_1'), reply('om_9', 'om_1', { msg_type: 'sticker' }), root('om_2'), ...replies] });
   await w.read();
   assert.equal(w.state().om_1.seen_ms, Number(minuteOf('om_9')));
+  assert.equal(w.state().om_3.seen_ms, Number(minuteOf('om_8')));
   const { threads } = w.content();
   assert.deepEqual([threads.length, threads[0].truncated, threads[0].messages.length, threads[0].messages.at(-1).id], [1, true, 100, 'om_139']);
 });

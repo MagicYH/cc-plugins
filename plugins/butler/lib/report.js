@@ -4,7 +4,7 @@
 import { ButlerError, ErrorCode } from './errors.js';
 import { requireConfig } from './config.js';
 import { formatDay, parseTime } from './time.js';
-import { chatLink, chatNames } from './chat.js';
+import { chatLink, chatNames, requireChatId } from './chat.js';
 import { lacksDecision } from './mine.js';
 import { checkMessage } from './message-link.js';
 import { DIRECT, ENDED, assertWorkChat, getById, isEnded, markMineReported, requireId, tableOf } from './todo.js';
@@ -96,7 +96,7 @@ async function todosById(ctx, ids) {
 export async function listReport(ctx) {
   const now = ctx.now();
   const today = formatDay(now);
-  const { asked, error_reported: reported } = ctx.state.read();
+  const { asked, error_reported: reported, joins, join_errors: joinErrors } = ctx.state.read();
   /** 同一种错误只留最后一次的说明；它发生的当天或之后已经报过的去掉。没写 day 的是今天的。 */
   const freshErrors = (errors) => [...new Map(errors.map((e) => [e.key, e])).values()]
     .filter(({ key, day = today }) => !(reported[key] >= day))
@@ -104,7 +104,7 @@ export async function listReport(ctx) {
 
   if (!ctx.config) {
     const message = notInitialized(ctx).message;
-    return { new: [], closed: [], ask: [], errors: freshErrors([{ key: ErrorCode.NOT_INITIALIZED, message }]) };
+    return { new: [], closed: [], ask: [], joined: [], errors: freshErrors([{ key: ErrorCode.NOT_INITIALIZED, message }]) };
   }
 
   const { todos, mine } = ctx.tables;
@@ -124,6 +124,10 @@ export async function listReport(ctx) {
   // 派到哪个群由单聊会话先问我，问过就记在 asked 里；之后没定下来的每天再问一次
   const unplaced = (await todos.list([['status', '==', '待派发'], ['source', '==', DIRECT], ['work_chat_id', 'empty']], byAge)).filter((t) => asked[t.id]);
 
+  // 管家进了哪些群。已经被移出去的不用说
+  const entered = Object.keys(joins).filter((id) => joins[id].status === 'joined' && !joins[id].reported);
+  const names = await chatNames(ctx, entered);
+
   return {
     new: added.map(({ id, kind, title }) => ({ id, kind, title })),
     closed: await closedItems(ctx, [
@@ -134,7 +138,10 @@ export async function listReport(ctx) {
       ...waiting.map(({ id, title }) => ({ id, title, message: '你在表格里关了这条待决定，但没写结论，结论是什么？' })),
       ...unplaced.map(({ id, title }) => ({ id, title, message: '有几个相近的群，还没定派到哪个' })),
     ].filter(({ id }) => asked[id] !== today),
-    errors: freshErrors([...await loggedErrors(ctx, now), ...await scanErrors(ctx, now)]),
+    joined: entered.map((id) => ({ chat_id: id, chat_name: names.get(id), link: chatLink(id) })),
+    errors: freshErrors([
+      ...await loggedErrors(ctx, now), ...await scanErrors(ctx, now), ...Object.entries(joinErrors).map(([key, e]) => ({ key, ...e })),
+    ]),
   };
 }
 
@@ -150,11 +157,12 @@ function notInitialized(ctx) {
 
 /**
  * 通知发出后标记。已经标记过的不重复写，返回各类这次实际写了几条。
- * @param {{new?: string[], closed?: string[], ask?: string[], errors?: string[]}} ids
+ * @param {{new?: string[], closed?: string[], ask?: string[], joined?: string[], errors?: string[]}} ids
  */
-export async function markReported(ctx, { new: added = [], closed = [], ask = [], errors = [] }) {
+export async function markReported(ctx, { new: added = [], closed = [], ask = [], joined = [], errors = [] }) {
   added.forEach((id) => requireId(id, 'M'));
   [...closed, ...ask].forEach((id) => requireId(id));
+  joined.forEach(requireChatId);
   if ((added.length || closed.length) && !ctx.config) throw notInitialized(ctx);
   const now = ctx.now();
   const today = formatDay(now);
@@ -173,8 +181,8 @@ export async function markReported(ctx, { new: added = [], closed = [], ask = []
     // 先标 B 名下的 M 再标 B：中途中断时 B 还会再报，重跑能补完
     for (const row of endedRows) if (tableOf(row.id) === 'todos') await markMineReported(ctx, row.id);
     for (const row of closedRows) await ctx.tables[tableOf(row.id)].update(row.record_id, { closed_reported_at: now });
-    const count = { new: newRows.length, closed: closedRows.length, ask: 0, errors: 0 };
-    if (ask.length || errors.length) {
+    const count = { new: newRows.length, closed: closedRows.length, ask: 0, joined: 0, errors: 0 };
+    if (ask.length || joined.length || errors.length) {
       await ctx.state.update((state) => {
         const mark = (record, keys) => {
           const fresh = [...new Set(keys)].filter((key) => record[key] !== today);
@@ -183,6 +191,12 @@ export async function markReported(ctx, { new: added = [], closed = [], ask = []
         };
         count.ask = mark(state.asked, ask);
         count.errors = mark(state.error_reported, errors);
+        for (const key of errors) delete state.join_errors[key];
+        for (const id of new Set(joined)) {
+          if (!state.joins[id] || state.joins[id].reported) continue;
+          state.joins[id].reported = true;
+          count.joined += 1;
+        }
       });
     }
     return count;

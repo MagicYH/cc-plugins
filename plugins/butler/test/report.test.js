@@ -53,8 +53,8 @@ test('new 和 closed：只列没告诉过的；M 和 B 都结束时只列 B', as
 
   const args = ['done', '--new', 'M-2222', '--closed', 'B-2222,M-6666,B-4444'];
   // B-4444 没有结束，不标
-  assert.deepEqual(await w.run(...args), { new: 1, closed: 2, ask: 0, errors: 0 });
-  assert.deepEqual(await w.run(...args), { new: 0, closed: 0, ask: 0, errors: 0 });
+  assert.deepEqual(await w.run(...args), { new: 1, closed: 2, ask: 0, joined: 0, errors: 0 });
+  assert.deepEqual(await w.run(...args), { new: 0, closed: 0, ask: 0, joined: 0, errors: 0 });
   const after = await w.run('list');
   assert.deepEqual([ids(after.new), ids(after.closed)], [[], ['M-7777']]);
 });
@@ -65,7 +65,7 @@ test('report done：编号写错时一条都不标', async () => {
   assert.equal((await w.run('done', '--new', 'B-2222')).code, 'invalid_args');
   assert.equal((await w.run('push')).code, 'invalid_args');
   assert.equal(w.tables.mine.rows[0].reported_at, null);
-  assert.deepEqual(await w.run('done'), { new: 0, closed: 0, ask: 0, errors: 0 });
+  assert.deepEqual(await w.run('done'), { new: 0, closed: 0, ask: 0, joined: 0, errors: 0 });
 });
 
 test('ask：关了没写结论的 M、问过但没定群的 B，每天一次', async () => {
@@ -109,7 +109,7 @@ test('重开 B 之后不再报旧的 M；标记写到一半崩溃后重跑能补
   });
   const reopen = (w) => runCli(['todo', 'update', 'B-2222', '--status', '进行中', '--reason', 'x'], w.env, { lark: fakeLark(), tables: w.tables, now: () => NOW });
   const w = world(seed());
-  assert.deepEqual(await w.run('done', '--closed', 'B-2222'), { new: 0, closed: 1, ask: 0, errors: 0 });
+  assert.deepEqual(await w.run('done', '--closed', 'B-2222'), { new: 0, closed: 1, ask: 0, joined: 0, errors: 0 });
   await reopen(w);
   assert.deepEqual((await w.run('list')).closed, []);
 
@@ -184,7 +184,7 @@ test('没有配置：只报 not_initialized，当天一次；report done 不依�
   assert.deepEqual(out.errors.map((e) => e.key), ['not_initialized']);
   assert.match(out.errors[0].message, /初始化管家/);
   assert.equal((await w.run('done', '--errors', 'not_initialized')).errors, 1);
-  assert.deepEqual(await w.run('list'), { new: [], closed: [], ask: [], errors: [] });
+  assert.deepEqual(await w.run('list'), { new: [], closed: [], ask: [], joined: [], errors: [] });
   assert.equal((await w.run('done', '--new', 'M-2222')).code, 'not_initialized');
   // 北京时间 25 日 00:30，UTC 还是 24 日
   w.now = at('25 00:30');

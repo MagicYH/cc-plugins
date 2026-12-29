@@ -6,7 +6,7 @@ import { ButlerError, ErrorCode } from '../errors.js';
 import { checkFlags, requireFlag, requirePositional } from '../args.js';
 import { requireChatId } from '../chat.js';
 import { writeJsonFile } from '../files.js';
-import { butlerOpenId, compactMessage, fetchAround, fetchSince, isSubstantive, memberNames, mentionIds } from '../messages.js';
+import { butlerOpenId, compactMessage, fetchAround, fetchSince, isFromButler, isSubstantive, memberNames, mentionIds } from '../messages.js';
 
 export async function run(ctx, positionals, flags) {
   const chatId = requireChatId(requirePositional(positionals, 0, '群ID'));
@@ -22,12 +22,13 @@ export async function run(ctx, positionals, flags) {
   }
 
   // 办事群里可能有同事参与，那种回合拿不到我的授权，所以管家在群时用 Bot 身份
-  const lark = around && row?.butler_in_chat ? ctx.lark.bot : ctx.lark.user;
+  // 管家是我拉进去的群里只有我和 Bot，用我的身份：新成员可能看不到进群前的消息
+  const lark = around && row?.butler_in_chat && !ctx.state.read().joins[chatId] ? ctx.lark.bot : ctx.lark.user;
   const { items, cursor } = around
     ? { items: await fetchAround(lark, chatId, around) }
     : await fetchSince(lark, chatId, row.watermark_ms, { now: ctx.now() });
 
-  const myId = ctx.config.open_id;
+  const { open_id: myId, app_id: appId } = ctx.config;
   // 取不到成员名就显示 ID，不影响读消息
   const names = items.length ? await memberNames(lark, chatId).catch(() => new Map()) : new Map();
   const mentionsOthers = items.some((item) => mentionIds(item).some((id) => id !== myId));
@@ -37,11 +38,11 @@ export async function run(ctx, positionals, flags) {
     chat_id: chatId,
     summary: row?.summary ?? '',
     cursor,
-    messages: items.map((item) => compactMessage(item, { names, myId, butlerId })),
+    messages: items.map((item) => compactMessage(item, { names, myId, butlerId, appId })),
   });
   return {
     count: items.length,
-    substantive_count: items.filter(isSubstantive).length,
+    substantive_count: items.filter((item) => isSubstantive(item) && !isFromButler(item, appId)).length,
     has_more: cursor?.has_more ?? false,
     out,
   };

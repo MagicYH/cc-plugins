@@ -8,7 +8,7 @@ import { NO_PERMISSION, errorEntry } from './scan.js';
 import { ErrorCode } from './errors.js';
 import { chatInfo, muteStates } from './chat.js';
 import { fetchMessage, isGone } from './message-link.js';
-import { compactMessage, fetchReplies, isSubstantive, memberNames } from './messages.js';
+import { compactMessage, fetchReplies, isFromButler, isSubstantive, memberNames } from './messages.js';
 import { ENDED, messageIds } from './todo.js';
 
 /** 每轮最多看多少条来源消息，超出的下一轮再看。 */
@@ -103,7 +103,7 @@ export async function readThreads(ctx) {
       throw e;
     });
     const upTo = Math.max(source.since, ...items.map((item) => Number(item.create_time)));
-    if (items.some(isSubstantive)) return fresh.push({ ...source, items, truncated, upTo });
+    if (items.some((item) => isSubstantive(item) && !isFromButler(item, ctx.config.app_id))) return fresh.push({ ...source, items, truncated, upTo });
     return checked(source, { thread_id: source.thread_id, seen_ms: upTo });
   }, failed);
 
@@ -115,7 +115,7 @@ export async function readThreads(ctx) {
   const chats = [];
   for (const chatId of new Set(fresh.map((s) => s.chat_id))) {
     // 取不到成员名就显示 ID
-    const who = { names: await memberNames(run, chatId).catch(() => new Map()), myId: ctx.config.open_id };
+    const who = { names: await memberNames(run, chatId).catch(() => new Map()), myId: ctx.config.open_id, appId: ctx.config.app_id };
     chats.push({
       chat_id: chatId,
       chat_name: names.get(chatId),

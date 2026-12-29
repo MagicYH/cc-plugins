@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { muteStates } from '../lib/chat.js';
 import { ButlerError } from '../lib/errors.js';
@@ -37,6 +37,8 @@ function setup({ mine, butler = [], latest = {}, muted = [], left = [] }, seed =
   const tables = memoryTables(seed, { onWrite });
   return {
     world, lark, tables,
+    state: () => JSON.parse(readFileSync(join(env.BUTLER_HOME, 'state.json'), 'utf8')),
+    saveState: (state) => writeFileSync(join(env.BUTLER_HOME, 'state.json'), JSON.stringify(state)),
     scan: () => runCli(['scan'], env, { lark, tables, now: () => world.now }),
     row: (id) => tables.chats.rows.find((r) => r.chat_id === id),
     probed: () => lark.calls.filter((c) => c.args[1] === 'GET').map((c) => params(c.args).container_id),
@@ -283,4 +285,17 @@ test('待续读的群不在活跃列表、群组列也空着：按群 ID 查到�
   s.lark.user = async (args) => (args[1] === 'chats' ? { name: args.at(-1) === 'oc_s' ? '[影子] 不确定' : '支付' } : user(args));
   const r = await s.scan();
   assert.deepEqual([ids(r), r.out.data.chats[0].chat_name], [['oc_x'], '支付']);
+});
+
+test('进群记录：审批通过的要告诉我；被移出去的以后不再拉', async () => {
+  const s = setup({
+    mine: [group('oc_new'), group('oc_out'), group('oc_old')], butler: [group('oc_new')],
+  }, { chats: [{ chat_id: 'oc_old', watermark_ms: 1, butler_in_chat: true }] });
+  const record = (status) => ({ status, at: NOW - 1000, reported: true });
+  s.saveState({ joins: { oc_new: record('pending'), oc_out: record('joined'), oc_wait: record('pending') } });
+  await s.scan();
+  const { joins } = s.state();
+  assert.deepEqual(Object.fromEntries(Object.entries(joins).map(([k, v]) => [k, [v.status, v.reported]])), {
+    oc_new: ['joined', false], oc_out: ['left', true], oc_wait: ['pending', true], oc_old: ['left', true],
+  });
 });

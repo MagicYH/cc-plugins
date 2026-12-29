@@ -211,9 +211,9 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   assert.equal(w.sh(route.block('notice.md')).code, 0);
   assert.match(w.state().sent[0], /^要你处理 2 件：\n/);
   const newIds = { 'M-4T9X': reply, 'M-9C3D': decision.id };
-  assert.deepEqual(w.ok(done.replace(' --closed M-2F8H,B-9D4K', ''), newIds), { new: 2, closed: 0, ask: 0, errors: 0 });
+  assert.deepEqual(w.ok(done.replace(' --closed M-2F8H,B-9D4K', ''), newIds), { new: 2, closed: 0, ask: 0, joined: 0, errors: 0 });
   assert.equal(w.ok(route.block('"kind": "巡检"')).run_id, 'patrol-20261224-1040');
-  assert.deepEqual(report(), { new: [], closed: [], ask: [], errors: [] });
+  assert.deepEqual(report(), { new: [], closed: [], ask: [], joined: [], errors: [] });
 
   // 我直接在表格里关掉：结束的报一次；待决定没写结论的要问我
   w.editTable('mine', reply, { status: ['已完成'] });
@@ -223,7 +223,7 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   assert.deepEqual(closed.ask.map((m) => Object.keys(m)), [['id', 'title', 'message']]);
   assert.equal(closed.ask[0].id, decision.id);
   const marked = w.ok(`${done.replace('--new M-4T9X,M-9C3D ', '').replace(',B-9D4K', '')} --ask M-9C3D`, { 'M-2F8H': reply, 'M-9C3D': decision.id });
-  assert.deepEqual(marked, { new: 0, closed: 1, ask: 1, errors: 0 });
+  assert.deepEqual(marked, { new: 0, closed: 1, ask: 1, joined: 0, errors: 0 });
 
   // ---------- 用户在单聊里说 ----------
   const say = (command, map) => w.ok(route.inline(command), map);
@@ -245,7 +245,7 @@ test('三份技能里的命令原样走一遍：初始化 → 扫描 → 巡检 
   assert.equal(say('butler todo update B-7K2M --status 进行中 --reason "用户说还没解决"', onPlan).status, '进行中');
   say('butler todo update B-7K2M --status 已完成 --result "你已自己处理" --by-me', { 'B-7K2M': refundTodo });
   // 都是我亲口说的，巡检不再报
-  assert.deepEqual(report(), { new: [], closed: [], ask: [], errors: [] });
+  assert.deepEqual(report(), { new: [], closed: [], ask: [], joined: [], errors: [] });
 
   // 收任务：同一件事再说一遍不会多记
   const direct = route.block('"source": "我直接派的"');

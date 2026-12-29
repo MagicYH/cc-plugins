@@ -20,6 +20,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
   init [--app-id <App ID>] [--create | --bind <表格链接>] [--backstage]   建表或绑定、准备后台群；不带参数只自检
   init --tidy                                                             删掉旧版本留下的多余列，整理显示的列
   chat set <群ID> --ignore true|false                                     忽略或恢复一个群
+  chat type                                                               当前办事群是哪一种
   scan                                                                    列出有新消息的群
   threads --out <目录> | --done <文件>                                    读未结束待办所在话题的新回复；处理完后标记看过
   messages <群ID> --out <文件> [--around <消息ID>]                        读消息
@@ -52,6 +53,7 @@ const USAGE = `butler <命令> [参数]   输出 JSON：成功 {"ok": true, "dat
  * @property {ReturnType<typeof createState>} state
  * @property {ReturnType<typeof createBotmux>} botmux
  * @property {number} [triggerTimeoutMs] 触发接口的超时，测试可调短
+ * @property {number} [joinRetryMs] 刚进群触发不到时隔多久再试，测试可调短
  * @property {(name: string, fn: () => any) => Promise<any>} withLock 持有 <本机目录>/<name>.lock 执行 fn，可重入
  * @property {(fn: () => any) => Promise<any>} withWriteLock 等于 withLock('write', fn)
  */
@@ -85,6 +87,7 @@ export function buildContext(command, env, deps = {}) {
     withLock: lock,
     withWriteLock,
     triggerTimeoutMs: deps.triggerTimeoutMs,
+    joinRetryMs: deps.joinRetryMs,
   };
   try {
     ctx.config = requireConfig(home, template);

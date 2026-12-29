@@ -129,7 +129,7 @@ test('命令：输出文件的字段、标记、权限；标准输出只给统�
   const c = command([
     raw('om_1', NOW - 90_000, { ...mention('ou_me'), body: { content: '{"text":"@_user_1 在吗"}' }, message_position: 7 }),
     raw('om_2', NOW - 80_000, { sender: { id: 'ou_me', sender_type: 'user' }, ...mention('ou_butler'), parent_id: 'om_1' }),
-    raw('om_3', NOW - 70_000, { sender: { id: 'cli_butler', sender_type: 'app' }, msg_type: 'sticker' }),
+    raw('om_3', NOW - 70_000, { sender: { id: 'cli_butler', sender_type: 'app' }, body: { content: '{"text":"查到了"}' } }),
     raw('om_4', NOW - 60_000, { msg_type: 'system' }),
     raw('om_5', NOW - 50_000, { deleted: true }),
   ], { watermark_ms: NOW - 100_000, summary: '旧摘要' });
@@ -143,7 +143,8 @@ test('命令：输出文件的字段、标记、权限；标准输出只给统�
   });
   const { from_me, mentions_butler, reply_to, mentions_me } = file.messages[1];
   assert.deepEqual([from_me, mentions_butler, reply_to, mentions_me], [true, true, 'om_1', undefined]);
-  assert.deepEqual([file.messages[2].sender, file.messages[2].sender_type], ['管家', 'app']);
+  // 管家自己发的有标记，不算实质内容
+  assert.deepEqual([file.messages[2].sender, file.messages[2].sender_type, file.messages[2].from_butler, file.messages[0].from_butler], ['管家', 'app', true, undefined]);
   assert.equal(statSync(c.out).mode & 0o777, 0o600);
   assert.equal(statSync(join(c.out, '..')).mode & 0o777, 0o700);
   const list = c.lark.calls.filter((x) => x.args.includes('--params'));
